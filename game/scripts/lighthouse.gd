@@ -48,6 +48,7 @@ var _spot: SpotLight3D
 var _gate_light: OmniLight3D
 var _gate_mesh: MeshInstance3D
 var _halo: MeshInstance3D
+var _glow_below: MeshInstance3D       ## a soft disc under the lantern room, so the glow reads from below the gallery
 var _window_out: StandardMaterial3D
 var _window_in: StandardMaterial3D
 
@@ -651,6 +652,34 @@ func _build_beam_and_lamps() -> void:
 	_halo.position = Vector3(0, LANTERN_Y, 0)
 	_halo.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(_halo)
+	# A soft glow disc facing down under the lantern room: from below the gallery,
+	# the lantern still reads as a glowing mass at night (not a dark cone).
+	var g := Gradient.new()
+	g.colors = PackedColorArray([Color(1, 1, 1, 0.8), Color(1, 1, 1, 0.0)])
+	var ggt := GradientTexture2D.new()
+	ggt.gradient = g
+	ggt.fill = GradientTexture2D.FILL_RADIAL
+	ggt.fill_from = Vector2(0.5, 0.5)
+	ggt.fill_to = Vector2(1.0, 0.5)
+	ggt.width = 64
+	ggt.height = 64
+	var gm := StandardMaterial3D.new()
+	gm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	gm.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	gm.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+	gm.billboard_mode = BaseMaterial3D.BILLBOARD_MODE_DISABLED
+	gm.albedo_texture = ggt
+	gm.disable_fog = true
+	var gq := QuadMesh.new()
+	gq.size = Vector2(7.0, 7.0)
+	_glow_below = MeshInstance3D.new()
+	_glow_below.mesh = gq
+	_glow_below.material_override = gm
+	_glow_below.position = Vector3(0, LANTERN_Y - 0.6, 0)
+	_glow_below.rotation.x = -PI / 2.0
+	_glow_below.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_glow_below.visible = false
+	add_child(_glow_below)
 	# A lamp over the entrance (outdoor layer).
 	var pos := Vector3(0.0, DOOR_H + 0.62, R_BASE + 0.22)
 	_gate_mesh = _lamp_mesh(pos)
@@ -706,6 +735,7 @@ func set_beam(on: bool) -> void:
 	_beam.visible = on
 	_spot.visible = on
 	_halo.visible = on
+	_glow_below.visible = on
 	_glass_mat.albedo_color = Color.WHITE if on else Color(0.07, 0.07, 0.08)
 	# at night the whole lantern glows through its glazing, as in the old photographs
 	_glazing_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED if on else BaseMaterial3D.SHADING_MODE_PER_PIXEL

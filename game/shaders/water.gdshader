@@ -1,8 +1,9 @@
 shader_type spatial;
 render_mode unshaded;
 // Sea: a flat plane with blocky glints and surf. The shore mask (baked from the
-// island by Blender) is 1 at the waterline and fades to 0 about 10 m out; moving
-// bands of foam ride on it.
+// island by Blender) is 1 at the waterline and fades to 0 about 10 m out. The
+// surf is layered bands riding toward the shore, with foam that clings to the
+// waterline and breaks up over the rocks.
 
 uniform float base : hint_range(0.0, 1.0) = 0.22;
 uniform float glint : hint_range(0.0, 1.0) = 0.25;
@@ -25,16 +26,25 @@ void fragment() {
 	vec2 cell = floor(wpos.xz * 0.9);
 	float h = hash(cell);
 	float on = step(0.93, sin(TIME * 1.3 + h * 6.2831) * 0.5 + 0.5) * step(0.82, h);
-	float v = base + swell * 0.03 + on * glint;
 
 	vec2 uv = (wpos.xz - bounds.xy) / bounds.zw;
 	float mask = 0.0;
 	if (uv.x > 0.0 && uv.x < 1.0 && uv.y > 0.0 && uv.y < 1.0) {
 		mask = texture(shore_mask, uv).r;
 	}
-	// Surf: bands travelling toward the shore, broken up by blocky noise.
-	float band = sin(mask * 26.0 - TIME * 1.6 + hash(floor(wpos.xz * 0.5)) * 2.0) * 0.5 + 0.5;
-	float surf = step(1.0 - foam_level * mask * 0.85, band * (0.55 + 0.45 * mask)) * step(0.06, mask);
-	float shore = smoothstep(0.78, 1.0, mask);
-	ALBEDO = vec3(clamp(v + surf * 0.3 + shore * 0.14, 0.0, 1.0));
+
+	// Two travelling bands at different scales, broken up by cell noise, so the
+	// surf never looks like a single moving sheet.
+	float n1 = hash(floor(wpos.xz * 0.5));
+	float n2 = hash(floor(wpos.xz * 1.1) + 3.7);
+	float band = sin(mask * 22.0 - TIME * 1.5 + n1 * 6.2831) * 0.5 + 0.5;
+	float band2 = sin(mask * 41.0 + TIME * 2.1 + n2 * 6.2831) * 0.5 + 0.5;
+	float surf = step(1.0 - foam_level * mask * 0.8, (band * 0.6 + band2 * 0.4) * (0.5 + 0.5 * mask)) * step(0.05, mask);
+
+	// Foam that clings to the waterline and pulses, whiter than the moving surf.
+	float shore = smoothstep(0.72, 1.0, mask);
+	float foam = shore * (0.55 + 0.45 * sin(TIME * 1.1 + n1 * 12.0));
+
+	float v = base + swell * 0.03 + on * glint + surf * 0.28 + foam * 0.16;
+	ALBEDO = vec3(clamp(v, 0.0, 1.0));
 }

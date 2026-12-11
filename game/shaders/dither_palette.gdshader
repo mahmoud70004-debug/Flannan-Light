@@ -21,6 +21,7 @@ uniform float edge_threshold = 0.12;
 uniform int mode = 0;                    // 0 = crunch (palette dither), 1 = photo (many tones, film grain, halation)
 uniform float grain = 0.045;
 uniform float halation = 0.45;
+uniform float flicker = 0.0;                  // old-film brightness wobble (photo mode)
 uniform int photo_levels = 24;
 uniform float rain = 0.0;                // screen-space rain streaks, 0 = none
 uniform vec3 warm_tint = vec3(1.2, 0.9, 0.62);   // the hand lantern: the only colour in the world
@@ -97,6 +98,10 @@ void fragment() {
 	}
 	if (rain > 0.0) {
 		lum += rain_at(UV, TIME) * rain;
+	}
+	if (mode == 1 and flicker > 0.0) {
+		// A slow, irregular brightness wobble: the breathing of an old film print.
+		lum *= 1.0 + flicker * (0.6 + 0.4 * sin(TIME * 8.0 + hash21(UV * 90.0) * 30.0));
 	}
 	lum = (lum - 0.5) * contrast + 0.5;
 	lum *= 1.0 - vignette * smoothstep(0.25, 0.85, length(UV - 0.5) * 1.6);

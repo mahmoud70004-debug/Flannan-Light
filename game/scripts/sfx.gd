@@ -24,6 +24,7 @@ func play(sound: String, volume_db := 0.0) -> AudioStreamPlayer:
 	var p := AudioStreamPlayer.new()
 	p.stream = s
 	p.volume_db = volume_db
+	p.bus = OldFilm.FILM_BUS
 	p.finished.connect(p.queue_free)
 	add_child(p)
 	p.play()
@@ -38,6 +39,7 @@ func play_at(sound: String, pos: Vector3, volume_db := 0.0, max_dist := 14.0, un
 	var p := AudioStreamPlayer3D.new()
 	p.stream = s
 	p.volume_db = volume_db
+	p.bus = OldFilm.FILM_BUS
 	p.max_distance = max_dist
 	p.unit_size = unit
 	p.attenuation_model = AudioStreamPlayer3D.ATTENUATION_INVERSE_DISTANCE
@@ -56,6 +58,7 @@ func loop(sound: String, volume_db := 0.0) -> AudioStreamPlayer:
 	var p := AudioStreamPlayer.new()
 	p.stream = s
 	p.volume_db = volume_db
+	p.bus = OldFilm.FILM_BUS
 	add_child(p)
 	p.play()
 	return p
@@ -69,6 +72,7 @@ func loop_at(sound: String, pos: Vector3, volume_db := 0.0, max_dist := 10.0, un
 	var p := AudioStreamPlayer3D.new()
 	p.stream = s
 	p.volume_db = volume_db
+	p.bus = OldFilm.FILM_BUS
 	p.max_distance = max_dist
 	p.unit_size = unit
 	world.add_child(p)

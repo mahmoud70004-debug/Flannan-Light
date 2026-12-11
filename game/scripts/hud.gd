@@ -5,6 +5,7 @@ extends CanvasLayer
 
 var _debug: Label
 var _prompt: Label
+var _objective: Label
 var _cross: Control
 var _fps_avg := 0.0
 var _worst_ms := 0.0
@@ -32,6 +33,13 @@ func _ready() -> void:
 	_prompt.add_theme_constant_override("outline_size", 8)
 	add_child(_prompt)
 
+	_objective = Label.new()
+	_objective.position = Vector2(20, 52)
+	_objective.add_theme_font_size_override("font_size", 22)
+	_objective.add_theme_color_override("font_outline_color", Color.BLACK)
+	_objective.add_theme_constant_override("outline_size", 6)
+	add_child(_objective)
+
 	_cross = Control.new()
 	_cross.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_cross.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -46,6 +54,10 @@ func set_info(text: String) -> void:
 
 func set_prompt(text: String) -> void:
 	_prompt.text = text
+
+
+func set_objective(text: String) -> void:
+	_objective.text = text
 
 
 func _process(delta: float) -> void:

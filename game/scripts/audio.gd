@@ -2,7 +2,7 @@ class_name Audio
 ## Sound lookup shared by everything that makes noise. Tests set `muted` so nothing is played
 ## (the headless audio driver never releases playbacks, which makes the engine complain at exit).
 
-const LOOPS := ["sea", "wind", "rain"]
+const LOOPS := ["sea", "wind", "rain", "crackle", "gull_loop"]
 
 static var muted := false
 static var _cache := {}

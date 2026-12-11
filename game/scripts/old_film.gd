@@ -1,0 +1,47 @@
+extends Node
+## Old-film audio character on everything: the signal is band-limited and slightly
+## gritty, with a surface-noise crackle underneath — like an aged cartoon soundtrack.
+## Applied through the bus chain: every sound plays on the "Film" bus (a low-pass
+## takes the top end off), and the master bus adds a whisper of distortion. A
+## crackle loop sits on the master at low level.
+
+const FILM_BUS := "Film"
+const CRACKLE := "crackle"
+
+var _crackle: AudioStreamPlayer
+
+
+func _ready() -> void:
+	_apply()
+
+
+func _apply() -> void:
+	var film := AudioServer.get_bus_index(FILM_BUS)
+	if film == -1:
+		film = AudioServer.add_bus(FILM_BUS)
+	var lp := AudioLowPassFilter.new()
+	lp.cutoff_hz = 3800.0
+	lp.resonance = 0.7
+	AudioServer.set_bus_effect(film, lp)
+
+	var master := AudioServer.get_bus_index("Master")
+	var dist := AudioDistortion.new()
+	dist.level = 0.05
+	AudioServer.set_bus_effect(master, dist)
+
+	if _crackle == null:
+		_crackle = AudioStreamPlayer.new()
+		_crackle.stream = Audio.stream(CRACKLE)
+		_crackle.bus = "Master"
+		_crackle.volume_db = -26.0
+		_crackle.loop = true
+		add_child(_crackle)
+	_crackle.play()
+
+
+## Route a player to the filtered chain. Call once per player at setup.
+static func route(p: Node) -> void:
+	if p is AudioStreamPlayer:
+		(p as AudioStreamPlayer).bus = FILM_BUS
+	elif p is AudioStreamPlayer3D:
+		(p as AudioStreamPlayer3D).bus = FILM_BUS
