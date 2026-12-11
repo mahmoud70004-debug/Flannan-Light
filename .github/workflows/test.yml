@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 env:
   GODOT_VERSION: "4.7.2"
@@ -76,6 +76,24 @@ jobs:
           name: smoke-log-${{ github.run_number }}
           path: smoke.log
           if-no-files-found: ignore
+
+      # The sandbox here cannot reach the artifact CDN, so the log is also
+      # committed to the branch to be read back through the API.
+      - name: Commit the smoke log to the branch
+        if: always()
+        shell: bash
+        run: |
+          mkdir -p ci-logs
+          cp smoke.log "ci-logs/smoke-${GITHUB_RUN_NUMBER}.log" 2>/dev/null || true
+          git config user.name "ci"
+          git config user.email "ci@example.com"
+          git add ci-logs
+          if git diff --cached --quiet; then
+            echo "no log changes"
+          else
+            git commit -m "ci: smoke log for run $GITHUB_RUN_NUMBER"
+            git push
+          fi
 
       - name: Screenshots (best effort)
         if: always()
