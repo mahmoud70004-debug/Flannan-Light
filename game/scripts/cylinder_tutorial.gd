@@ -17,12 +17,13 @@ var _playing := false
 var _advance: Timer
 
 
-func _init():
-	# Set before setup() so the task's base prompt is the right one.
+func setup(controls: TouchControls) -> void:
+	# Set before the base setup() captures the base prompt.
 	kind = "confirm"
 	prompt = "Listen to the cylinder"
 	title = "Listen to the cylinder"
 	sfx = "cylinder_mech"
+	super.setup(controls)
 
 
 func _ready() -> void:

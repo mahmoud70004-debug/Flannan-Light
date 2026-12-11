@@ -215,6 +215,7 @@ func _run() -> void:
 
 	# The cylinder tutorial: it plays the recorded instructions and completes.
 	var ct = (load("res://scripts/cylinder_tutorial.gd") as GDScript).new() as CylinderTutorial
+	ct.setup(controls)
 	root.add_child(ct)
 	await process_frame
 	_check(ct.TEXT.length() > 100, "the cylinder tutorial carries the instructions")
