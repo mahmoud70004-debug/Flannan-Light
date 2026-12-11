@@ -1,0 +1,109 @@
+Godot Engine v4.7.2.stable.official.ed1daf0bf - https://godotengine.org
+
+SCRIPT ERROR: Compile Error: Identifier not found: OldFilm
+          at: GDScript::reload (res://scripts/boat_opening.gd:83)
+SCRIPT ERROR: Compile Error: Identifier not found: Sfx
+          at: GDScript::reload (res://scripts/task.gd:65)
+SCRIPT ERROR: Compile Error: Identifier not found: Sfx
+          at: GDScript::reload (res://scripts/day_manager.gd:48)
+SCRIPT ERROR: Compile Error: Identifier not found: OldFilm
+          at: GDScript::reload (res://scripts/cylinder_tutorial.gd:33)
+SCRIPT ERROR: Compile Error: Identifier not found: OldFilm
+          at: GDScript::reload (res://scripts/gull.gd:46)
+SCRIPT ERROR: Compile Error: Failed to compile depended scripts.
+          at: GDScript::reload (res://tests/smoke.gd:0)
+ERROR: Failed to load script "res://tests/smoke.gd" with error "Compilation failed".
+   at: load (modules/gdscript/gdscript_resource_format.cpp:46)
+PASS  palettes exist
+PASS  palette ASH has 2..6 tones
+PASS  palette SILVER has 2..6 tones
+PASS  palette COLD has 2..6 tones
+PASS  palette REFERENCE has 2..6 tones
+PASS  palette WARM has 2..6 tones
+PASS  palette 1-BIT has 2..6 tones
+PASS  dither shader loads
+PASS  res://scenes/title.tscn loads
+PASS  res://scenes/title.tscn runs two frames
+SCRIPT ERROR: Parse Error: Cannot find member "BILLBOARD_MODE_DISABLED" in base "BaseMaterial3D".
+          at: GDScript::reload (res://scripts/lighthouse.gd:670)
+          GDScript backtrace (most recent call first):
+              [0] _run (res://tests/smoke.gd:35)
+SCRIPT ERROR: Compile Error: Failed to compile depended scripts.
+          at: GDScript::reload (res://scripts/world.gd:0)
+          GDScript backtrace (most recent call first):
+              [0] _run (res://tests/smoke.gd:35)
+ERROR: Failed to load script "res://scripts/world.gd" with error "Compilation failed".
+   at: load (modules/gdscript/gdscript_resource_format.cpp:46)
+   GDScript backtrace (most recent call first):
+       [0] _run (res://tests/smoke.gd:35)
+PASS  res://scenes/world.tscn loads
+--Main Shader--
+  100 |  lum += rain_at(UV, TIME) * rain;
+  101 |  }
+E 102->  if (mode == 1 and flicker > 0.0) {
+  103 |  
+  104 |  lum *= 1.0 + flicker * (0.6 + 0.4 * sin(TIME * 8.0 + hash21(UV * 90.0) * 30.0));
+SHADER ERROR: Expected a ')'.
+          at: (null) (:102)
+          GDScript backtrace (most recent call first):
+              [0] _build_view (res://scripts/world.gd:68)
+              [1] _ready (res://scripts/world.gd:39)
+              [2] _run (res://tests/smoke.gd:39)
+ERROR: Shader compilation failed.
+   at: shader_set_code (servers/rendering/dummy/storage/material_storage.cpp:192)
+   GDScript backtrace (most recent call first):
+       [0] _build_view (res://scripts/world.gd:68)
+       [1] _ready (res://scripts/world.gd:39)
+       [2] _run (res://tests/smoke.gd:39)
+SCRIPT ERROR: Invalid call. Nonexistent function 'new' in base 'GDScript'.
+          at: _build_world (res://scripts/world.gd:117)
+          GDScript backtrace (most recent call first):
+              [0] _build_world (res://scripts/world.gd:117)
+              [1] _ready (res://scripts/world.gd:40)
+              [2] _run (res://tests/smoke.gd:39)
+SCRIPT ERROR: Invalid call. Nonexistent function 'new' in base 'GDScript'.
+          at: _setup_game (res://scripts/world.gd:254)
+          GDScript backtrace (most recent call first):
+              [0] _setup_game (res://scripts/world.gd:254)
+              [1] _ready (res://scripts/world.gd:45)
+              [2] _run (res://tests/smoke.gd:39)
+SCRIPT ERROR: Invalid assignment of property or key 'move_input' with value of type 'Vector2' on a base object of type 'Nil'.
+          at: _process (res://scripts/world.gd:413)
+          GDScript backtrace (most recent call first):
+              [0] _process (res://scripts/world.gd:413)
+SCRIPT ERROR: Invalid assignment of property or key 'move_input' with value of type 'Vector2' on a base object of type 'Nil'.
+          at: _process (res://scripts/world.gd:413)
+          GDScript backtrace (most recent call first):
+              [0] _process (res://scripts/world.gd:413)
+PASS  res://scenes/world.tscn runs two frames
+SCRIPT ERROR: Invalid assignment of property or key 'move_input' with value of type 'Vector2' on a base object of type 'Nil'.
+          at: _process (res://scripts/world.gd:413)
+          GDScript backtrace (most recent call first):
+              [0] _process (res://scripts/world.gd:413)
+PASS  time preset 'day' has every key []
+PASS  time preset 'dusk' has every key []
+PASS  time preset 'night' has every key []
+PASS  the walk has 8 points (dock end, stair foot, flights, landings)
+PASS  no flight steeper than 35 degrees (steepest 27.8)
+PASS  walking surface under walk point 0
+PASS  walking surface under walk point 1
+PASS  walking surface under walk point 2
+PASS  walking surface under walk point 3
+PASS  walking surface under walk point 4
+PASS  walking surface under walk point 5
+PASS  walking surface under walk point 6
+PASS  walking surface under walk point 7
+PASS  the spawn stands on the dock above the sea
+PASS  walked from the dock up the stair to the cliff-top (stalled near <null>)
+INFO  dock end to the top of the stair: 16 s
+PASS  walked back down to the end of the dock (stalled near <null>)
+INFO  top of the stair back to the dock end: 15 s
+PASS  pushed against the rails 28 times: never got off the walk (0 escapes)
+PASS  walking off the cliff-top never strands you (0 of 16 directions did)
+PASS  the end of the dock is closed: you cannot walk off into the sea
+SCRIPT ERROR: Invalid call. Nonexistent function 'new' in base 'GDScript'.
+          at: _run (res://tests/smoke.gd:80)
+          GDScript backtrace (most recent call first):
+              [0] _run (res://tests/smoke.gd:80)
+              [1] _island_walks (res://tests/smoke.gd:348)
+              [2] _push (res://tests/smoke.gd:282)
