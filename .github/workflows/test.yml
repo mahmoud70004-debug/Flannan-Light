@@ -63,7 +63,7 @@ jobs:
       - name: Smoke test
         shell: bash
         run: |
-          "$HOME/godot/Godot_v${GODOT_VERSION}-stable_linux.x86_64" --headless --path game --script res://tests/smoke.gd 2>&1 | tee smoke.log
+          timeout 900 "$HOME/godot/Godot_v${GODOT_VERSION}-stable_linux.x86_64" --headless --path game --script res://tests/smoke.gd 2>&1 | tee smoke.log
           if grep -E "SCRIPT ERROR|SHADER ERROR|^ERROR:|^FAIL " smoke.log; then
             echo "smoke test reported problems"
             exit 1
@@ -103,7 +103,7 @@ jobs:
           mkdir -p shots
           Godot="$HOME/godot/Godot_v${GODOT_VERSION}-stable_linux.x86_64"
           shot() {
-            xvfb-run -a "$Godot" --path game --write-movie "shots/$1.png" --fixed-fps 30 --quit-after 300 \
+            timeout 150 xvfb-run -a "$Godot" --path game --write-movie "shots/$1.png" --fixed-fps 30 --quit-after 45 \
               res://scenes/world.tscn -- "--spawn=$2" "--time=$3" >/dev/null 2>&1 || true
           }
           shot tower_night tower_look night
