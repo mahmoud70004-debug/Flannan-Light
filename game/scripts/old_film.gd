@@ -21,15 +21,22 @@ func _apply() -> void:
 		AudioServer.add_bus()
 		film = AudioServer.bus_count - 1
 		AudioServer.set_bus_name(film, FILM_BUS)
+	# The old-film character: band-limit the top end on the Film bus, then add a
+	# whisper of distortion on the master. Replace any saved effects so the chain
+	# is exactly this, whatever the saved bus layout held.
+	for e in range(AudioServer.get_bus_effect_count(film)):
+		AudioServer.remove_bus_effect(film, 0)
 	var lp := AudioEffectLowPassFilter.new()
 	lp.cutoff_hz = 3800.0
 	lp.resonance = 0.7
-	AudioServer.set_bus_effect(film, lp)
+	AudioServer.add_bus_effect(film, lp)
 
 	var master: int = AudioServer.get_bus_index(&"Master")
+	for e in range(AudioServer.get_bus_effect_count(master)):
+		AudioServer.remove_bus_effect(master, 0)
 	var dist := AudioEffectDistortion.new()
 	dist.level = 0.05
-	AudioServer.set_bus_effect(master, dist)
+	AudioServer.add_bus_effect(master, dist)
 
 	if _crackle == null:
 		_crackle = AudioStreamPlayer.new()
