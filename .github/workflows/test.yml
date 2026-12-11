@@ -64,7 +64,18 @@ jobs:
         shell: bash
         run: |
           "$HOME/godot/Godot_v${GODOT_VERSION}-stable_linux.x86_64" --headless --path game --script res://tests/smoke.gd 2>&1 | tee smoke.log
-          ! grep -E "SCRIPT ERROR|SHADER ERROR|^ERROR:|^FAIL " smoke.log
+          if grep -E "SCRIPT ERROR|SHADER ERROR|^ERROR:|^FAIL " smoke.log; then
+            echo "smoke test reported problems"
+            exit 1
+          fi
+
+      - name: Upload the smoke log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: smoke-log-${{ github.run_number }}
+          path: smoke.log
+          if-no-files-found: ignore
 
       - name: Screenshots (best effort)
         if: always()
