@@ -654,10 +654,10 @@ func _build_beam_and_lamps() -> void:
 	add_child(_halo)
 	# A soft glow disc facing down under the lantern room: from below the gallery,
 	# the lantern still reads as a glowing mass at night (not a dark cone).
-	var g := Gradient.new()
-	g.colors = PackedColorArray([Color(1, 1, 1, 0.8), Color(1, 1, 1, 0.0)])
+	var g2 := Gradient.new()
+	g2.colors = PackedColorArray([Color(1, 1, 1, 0.8), Color(1, 1, 1, 0.0)])
 	var ggt := GradientTexture2D.new()
-	ggt.gradient = g
+	ggt.gradient = g2
 	ggt.fill = GradientTexture2D.FILL_RADIAL
 	ggt.fill_from = Vector2(0.5, 0.5)
 	ggt.fill_to = Vector2(1.0, 0.5)
