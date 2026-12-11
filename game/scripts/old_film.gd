@@ -43,7 +43,7 @@ func _apply() -> void:
 		_crackle.stream = Audio.stream(CRACKLE)
 		_crackle.bus = &"Master"
 		_crackle.volume_db = -26.0
-		_crackle.loop = true
+		_crackle.finished.connect(_crackle.play)
 		add_child(_crackle)
 	_crackle.play()
 

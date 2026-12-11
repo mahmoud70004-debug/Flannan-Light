@@ -95,7 +95,7 @@ func _apply_settings() -> void:
 		_sun.shadow_bias = 0.08
 		_sun.shadow_normal_bias = 1.2
 	if _hud:
-		_hud.set_info("%s %s · %s · %dp · shadows %s · %s" % ["CRUNCH", "PHOTO"][Settings.look_mode], Palettes.preset_name(Settings.palette), _time, h, ["off", "sun+window", "sun+window+lantern"][Settings.shadows], BuildInfo.label()])
+		_hud.set_info("%s %s · %s · %dp · shadows %s · %s" % [["CRUNCH", "PHOTO"][Settings.look_mode], Palettes.preset_name(Settings.palette), _time, h, ["off", "sun+window", "sun+window+lantern"][Settings.shadows], BuildInfo.label()])
 
 
 # --- 3D world ---------------------------------------------------------------
