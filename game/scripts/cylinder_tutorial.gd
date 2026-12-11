@@ -4,12 +4,12 @@ extends Task
 ## keeper listens to the cylinder, and the routine begins. The text of the
 ## recording shows as subtitles while it plays.
 
-const TEXT := "Keeper's Instructions. Recorded at the Northern Lighthouse Board station, November, nineteen hundred. " +
+const TEXT := ("Keeper's Instructions. Recorded at the Northern Lighthouse Board station, November, nineteen hundred. " +
 	"You are now the keeper of this light. At dusk, trim the wick, fill the lamp, and light it. " +
 	"Wind the clockwork at morning, and again at evening. Keep the log: the weather, the ships sighted, the hours of the light. " +
 	"Read the code book. The far lights will call you; answer them, and record every exchange. " +
 	"Keep the store in order. The tender sails from the mainland when the sea allows. " +
-	"If the boat does not come... no one comes. That is all. Keep the light."
+	"If the boat does not come... no one comes. That is all. Keep the light.")
 
 var _player: AudioStreamPlayer
 var _sub: Label
