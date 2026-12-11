@@ -145,11 +145,11 @@ func _run() -> void:
 	var film := root.get_node_or_null("OldFilm")
 	_check(film != null, "OldFilm autoload present")
 	if film:
-		var fi: int = AudioServer.get_bus_index("Film")
+		var fi: int = AudioServer.get_bus_index(&"Film")
 		_check(fi != -1, "the Film bus exists")
 		if fi != -1:
 			_check(AudioServer.get_bus_effect(fi, 0) is AudioEffectLowPassFilter, "the Film bus has the low-pass (old-film muffle)")
-		var mi: int = AudioServer.get_bus_index("Master")
+		var mi: int = AudioServer.get_bus_index(&"Master")
 		_check(AudioServer.get_bus_effect(mi, 0) is AudioEffectDistortion, "the master bus has the old-film distortion")
 
 	# Boat opening: the short script and its lines' audio.

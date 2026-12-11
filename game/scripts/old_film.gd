@@ -5,7 +5,7 @@ extends Node
 ## takes the top end off), and the master bus adds a whisper of distortion. A
 ## crackle loop sits on the master at low level.
 
-const FILM_BUS := "Film"
+const FILM_BUS := &"Film"
 const CRACKLE := "crackle"
 
 var _crackle: AudioStreamPlayer
@@ -16,15 +16,16 @@ func _ready() -> void:
 
 
 func _apply() -> void:
-	var film := AudioServer.get_bus_index(FILM_BUS)
+	var film: int = AudioServer.get_bus_index(FILM_BUS)
 	if film == -1:
-		film = AudioServer.add_bus(FILM_BUS)
+		film = AudioServer.add_bus()
+		AudioServer.set_bus_name(film, FILM_BUS)
 	var lp := AudioEffectLowPassFilter.new()
 	lp.cutoff_hz = 3800.0
 	lp.resonance = 0.7
 	AudioServer.set_bus_effect(film, lp)
 
-	var master := AudioServer.get_bus_index("Master")
+	var master: int = AudioServer.get_bus_index(&"Master")
 	var dist := AudioEffectDistortion.new()
 	dist.level = 0.05
 	AudioServer.set_bus_effect(master, dist)
@@ -32,7 +33,7 @@ func _apply() -> void:
 	if _crackle == null:
 		_crackle = AudioStreamPlayer.new()
 		_crackle.stream = Audio.stream(CRACKLE)
-		_crackle.bus = "Master"
+		_crackle.bus = &"Master"
 		_crackle.volume_db = -26.0
 		_crackle.loop = true
 		add_child(_crackle)
