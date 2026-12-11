@@ -17,7 +17,7 @@ var _playing := false
 var _advance: Timer
 
 
-func _init() -> void:
+func _init():
 	# Set before setup() so the task's base prompt is the right one.
 	kind = "confirm"
 	prompt = "Listen to the cylinder"
