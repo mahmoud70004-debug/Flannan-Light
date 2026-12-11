@@ -58,7 +58,7 @@ jobs:
         shell: bash
         run: |
           chmod +x "$HOME/godot/Godot_v${GODOT_VERSION}-stable_linux.x86_64"
-          "$HOME/godot/Godot_v${GODOT_VERSION}-stable_linux.x86_64" --headless --path game --import
+          "$HOME/godot/Godot_v${GODOT_VERSION}-stable_linux.x86_64" --headless --path game --import 2>&1 | tee import.log
 
       - name: Smoke test
         shell: bash
@@ -85,6 +85,7 @@ jobs:
         run: |
           mkdir -p ci-logs
           cp smoke.log "ci-logs/smoke-${GITHUB_RUN_NUMBER}.log" 2>/dev/null || true
+          cp import.log "ci-logs/import-${GITHUB_RUN_NUMBER}.log" 2>/dev/null || true
           git config user.name "ci"
           git config user.email "ci@example.com"
           git add ci-logs
