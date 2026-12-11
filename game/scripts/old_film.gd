@@ -19,13 +19,13 @@ func _apply() -> void:
 	var film := AudioServer.get_bus_index(FILM_BUS)
 	if film == -1:
 		film = AudioServer.add_bus(FILM_BUS)
-	var lp := AudioLowPassFilter.new()
+	var lp := AudioEffectLowPassFilter.new()
 	lp.cutoff_hz = 3800.0
 	lp.resonance = 0.7
 	AudioServer.set_bus_effect(film, lp)
 
 	var master := AudioServer.get_bus_index("Master")
-	var dist := AudioDistortion.new()
+	var dist := AudioEffectDistortion.new()
 	dist.level = 0.05
 	AudioServer.set_bus_effect(master, dist)
 

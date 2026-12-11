@@ -133,37 +133,38 @@ func _run() -> void:
 	Audio.muted = true
 
 	# Every sound the game uses exists as an imported asset.
-	var sounds := ["sea", "wind", "rain", "crackle", "gull_loop", "gull1", "gull2", "gull3",
+	var sounds: Array = ["sea", "wind", "rain", "crackle", "gull_loop", "gull1", "gull2", "gull3",
 		"voice_boat_1", "voice_boat_2", "voice_boat_3", "voice_boat_4", "voice_boat_5", "cylinder",
 		"step_gravel1", "step_gravel2", "step_gravel3", "step_wood1", "step_wood2",
 		"door_open", "door_close", "rag", "oil", "wind_clack", "log", "telescope", "signal", "horn",
 		"cylinder_mech", "bed"]
-	var sound_missing := sounds.filter(func(n: String) -> bool: return Audio.stream(n) == null)
+	var sound_missing: Array = sounds.filter(func(n: String) -> bool: return Audio.stream(n) == null)
 	_check(sound_missing.is_empty(), "every sound asset loads (%s)" % sound_missing)
 
 	# The old-film bus chain is applied.
 	var film := root.get_node_or_null("OldFilm")
 	_check(film != null, "OldFilm autoload present")
 	if film:
-		var fi := AudioServer.get_bus_index("Film")
+		var fi: int = AudioServer.get_bus_index("Film")
 		_check(fi != -1, "the Film bus exists")
-		_check(AudioServer.get_bus_effect(fi) is AudioLowPassFilter, "the Film bus has the low-pass (old-film muffle)")
-		var mi := AudioServer.get_bus_index("Master")
-		_check(AudioServer.get_bus_effect(mi) is AudioDistortion, "the master bus has the old-film distortion")
+		if fi != -1:
+			_check(AudioServer.get_bus_effect(fi, 0) is AudioEffectLowPassFilter, "the Film bus has the low-pass (old-film muffle)")
+		var mi: int = AudioServer.get_bus_index("Master")
+		_check(AudioServer.get_bus_effect(mi, 0) is AudioEffectDistortion, "the master bus has the old-film distortion")
 
 	# Boat opening: the short script and its lines' audio.
-	var bo := (load("res://scripts/boat_opening.gd") as GDScript).new()
+	var bo = (load("res://scripts/boat_opening.gd") as GDScript).new() as BoatOpening
 	_check(bo.LINES.size() == 5, "the boat opening has 5 short lines (%d)" % bo.LINES.size())
-	var bo_missing := bo.LINES.map(func(l: Dictionary) -> String: return l["audio"]).filter(
+	var bo_missing: Array = bo.LINES.map(func(l: Dictionary) -> String: return str(l["audio"])).filter(
 		func(n: String) -> bool: return Audio.stream(n) == null)
 	_check(bo_missing.is_empty(), "every boat-opening line has audio (%s)" % bo_missing)
 	bo.free()
 
 	# Tasks: a confirm task completes on one interact; a hold task completes while held.
-	var controls := (load("res://scripts/touch_controls.gd") as GDScript).new()
+	var controls = (load("res://scripts/touch_controls.gd") as GDScript).new() as TouchControls
 	root.add_child(controls)
 	await process_frame
-	var confirm := (load("res://scripts/task.gd") as GDScript).new()
+	var confirm = (load("res://scripts/task.gd") as GDScript).new() as Task
 	confirm.title = "Write the log"
 	confirm.kind = "confirm"
 	confirm.setup(controls)
@@ -174,7 +175,7 @@ func _run() -> void:
 	_check(done[0], "a confirm task completes on one interact")
 	confirm.queue_free()
 
-	var hold := (load("res://scripts/task.gd") as GDScript).new()
+	var hold = (load("res://scripts/task.gd") as GDScript).new() as Task
 	hold.title = "Clean the lens"
 	hold.kind = "hold"
 	hold.duration = 0.5
@@ -191,12 +192,12 @@ func _run() -> void:
 	hold.queue_free()
 
 	# Day manager: the routine ends the day and wakes the next one.
-	var day := (load("res://scripts/day_manager.gd") as GDScript).new()
+	var day = (load("res://scripts/day_manager.gd") as GDScript).new() as DayManager
 	root.add_child(day)
 	var slept := [false]
 	day.phase_changed.connect(func(p: String) -> void: slept[0] = slept[0] or p == "sleep")
-	var d1 := (load("res://scripts/task.gd") as GDScript).new()
-	var d2 := (load("res://scripts/task.gd") as GDScript).new()
+	var d1 = (load("res://scripts/task.gd") as GDScript).new() as Task
+	var d2 = (load("res://scripts/task.gd") as GDScript).new() as Task
 	d1.kind = "confirm"
 	d2.kind = "confirm"
 	day.setup([d1, d2])
@@ -213,7 +214,7 @@ func _run() -> void:
 	day.queue_free()
 
 	# The cylinder tutorial: it plays the recorded instructions and completes.
-	var ct := (load("res://scripts/cylinder_tutorial.gd") as GDScript).new()
+	var ct = (load("res://scripts/cylinder_tutorial.gd") as GDScript).new() as CylinderTutorial
 	root.add_child(ct)
 	await process_frame
 	_check(ct.TEXT.length() > 100, "the cylinder tutorial carries the instructions")
@@ -225,17 +226,17 @@ func _run() -> void:
 	ct.queue_free()
 
 	# A gull flies its path and cries.
-	var g := (load("res://scripts/gull.gd") as GDScript).new()
+	var g = (load("res://scripts/gull.gd") as GDScript).new() as Gull
 	root.add_child(g)
 	g.set_path([Vector3(0, 8, 0), Vector3(10, 9, 0), Vector3(10, 7, 10), Vector3(0, 8, 10)])
-	var start := g.global_position
+	var start: Vector3 = g.global_position
 	for i in 10:
 		await process_frame
 	_check(g.global_position != start, "a gull flies along its path")
 	g.queue_free()
 
 	# The diary writes, notifies and opens.
-	var diary := (load("res://scripts/diary.gd") as GDScript).new()
+	var diary = (load("res://scripts/diary.gd") as GDScript).new() as Diary
 	root.add_child(diary)
 	diary.write(1, "Day 1. The crossing was rough.")
 	_check(diary.entries.has(1), "the diary stores the day's entry")
