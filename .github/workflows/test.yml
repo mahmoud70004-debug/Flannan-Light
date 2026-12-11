@@ -45,8 +45,8 @@ jobs:
       - name: Install a virtual display and software GL
         shell: bash
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq xvfb libgl1-mesa-dri libegl1-mesa mesa-utils >/dev/null
+          sudo apt-get update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y xvfb libgl1-mesa-dri libegl1-mesa mesa-utils
 
       - name: Import project
         shell: bash
@@ -67,10 +67,9 @@ jobs:
           mkdir -p shots
           Godot="$HOME/godot/Godot_v${GODOT_VERSION}-stable_linux.x86_64"
           shot() {
-            xvfb-run -a "$Godot" --path game --write-movie "shots/$1.png" --fixed-fps 30 --quit-after 9 \
+            xvfb-run -a "$Godot" --path game --write-movie "shots/$1.png" --fixed-fps 30 --quit-after 300 \
               res://scenes/world.tscn -- "--spawn=$2" "--time=$3" >/dev/null 2>&1 || true
           }
-          rm -rf ~/.local/share/godot/.godot 2>/dev/null || true
           shot tower_night tower_look night
           shot pier_day pier_top day
           shot inside_day inside day
