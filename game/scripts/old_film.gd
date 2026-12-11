@@ -18,7 +18,8 @@ func _ready() -> void:
 func _apply() -> void:
 	var film: int = AudioServer.get_bus_index(FILM_BUS)
 	if film == -1:
-		film = AudioServer.add_bus()
+		AudioServer.add_bus()
+		film = AudioServer.bus_count - 1
 		AudioServer.set_bus_name(film, FILM_BUS)
 	var lp := AudioEffectLowPassFilter.new()
 	lp.cutoff_hz = 3800.0
