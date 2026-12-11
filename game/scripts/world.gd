@@ -6,9 +6,9 @@ extends Node
 const SHADER := preload("res://shaders/dither_palette.gdshader")
 
 ## Day 1's diary entry (written automatically at the end of the day).
-const DIARY_1 := "Day 1. The crossing was rough. Martin left the cylinder on the table and sailed on. " +
+const DIARY_1 := ("Day 1. The crossing was rough. Martin left the cylinder on the table and sailed on. " +
 	"By dusk the lamp was lit — I did what the recording said, and the tower held. " +
-	"I have not spoken a word since the boat. I do not think I will."
+	"I have not spoken a word since the boat. I do not think I will.")
 
 var _view: SubViewport
 var _post_mat: ShaderMaterial

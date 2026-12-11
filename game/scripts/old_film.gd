@@ -35,7 +35,7 @@ func _apply() -> void:
 	for e in range(AudioServer.get_bus_effect_count(master)):
 		AudioServer.remove_bus_effect(master, 0)
 	var dist := AudioEffectDistortion.new()
-	dist.level = 0.05
+	dist.drive = 0.05
 	AudioServer.add_bus_effect(master, dist)
 
 	if _crackle == null:
