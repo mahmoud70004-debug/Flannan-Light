@@ -42,11 +42,17 @@ jobs:
           cp /tmp/dl/t/templates/* "$tdir/"
           rm -rf /tmp/dl
 
-      - name: Install a virtual display and software GL
+      # Only the screenshots need a display; the import and the smoke test run
+      # headless. Install best-effort so a mirror hiccup never blocks the test.
+      - name: Install a virtual display and software GL (best effort)
+        continue-on-error: true
         shell: bash
         run: |
-          sudo apt-get update
-          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y xvfb libgl1-mesa-dri libegl1-mesa mesa-utils
+          sudo apt-get update -o Acquire::Retries=3 || true
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            xvfb libgl1-mesa-dri libegl1-mesa mesa-utils \
+            || sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            xvfb libgl1 libegl1 || true
 
       - name: Import project
         shell: bash
