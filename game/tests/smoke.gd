@@ -133,13 +133,13 @@ func _run() -> void:
 	Audio.muted = true
 
 	# Every sound the game uses exists as an imported asset.
-	var needed := ["sea", "wind", "rain", "crackle", "gull_loop", "gull1", "gull2", "gull3",
+	var sounds := ["sea", "wind", "rain", "crackle", "gull_loop", "gull1", "gull2", "gull3",
 		"voice_boat_1", "voice_boat_2", "voice_boat_3", "voice_boat_4", "voice_boat_5", "cylinder",
 		"step_gravel1", "step_gravel2", "step_gravel3", "step_wood1", "step_wood2",
 		"door_open", "door_close", "rag", "oil", "wind_clack", "log", "telescope", "signal", "horn",
 		"cylinder_mech", "bed"]
-	var missing := needed.filter(func(n: String) -> bool: return Audio.stream(n) == null)
-	_check(missing.is_empty(), "every sound asset loads (%s)" % missing)
+	var sound_missing := sounds.filter(func(n: String) -> bool: return Audio.stream(n) == null)
+	_check(sound_missing.is_empty(), "every sound asset loads (%s)" % sound_missing)
 
 	# The old-film bus chain is applied.
 	var film := root.get_node_or_null("OldFilm")
