@@ -20,10 +20,12 @@ const BUTTON_RADIUS := 82.0
 
 var move_vector := Vector2.ZERO
 var can_interact := false
+var interacting := false         ## the interact button is held down (for hold-tasks)
 
 var _stick_index := -1
 var _look_index := -1
 var _ui_index := -1
+var _interact_index := -1
 var _stick_base := Vector2.ZERO
 var _stick_knob := Vector2.ZERO
 var _labels := ["MENU"]          ## look settings live on the title screen, so the game view stays clean
@@ -77,6 +79,8 @@ func _press(index: int, pos: Vector2) -> void:
 	_last_pos[index] = pos
 	if (pos - _interact_center()).length() <= BUTTON_RADIUS:
 		_ui_index = index
+		_interact_index = index
+		interacting = true
 		interact_pressed.emit()
 		return
 	for i in _labels.size():
@@ -119,6 +123,9 @@ func _drag(index: int, pos: Vector2) -> void:
 
 func _release(index: int) -> void:
 	_last_pos.erase(index)
+	if index == _interact_index:
+		_interact_index = -1
+		interacting = false
 	if index == _stick_index:
 		_stick_index = -1
 		move_vector = Vector2.ZERO

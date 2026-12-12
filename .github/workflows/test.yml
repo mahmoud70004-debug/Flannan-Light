@@ -1,0 +1,125 @@
+name: Test and screenshots
+
+# Runs on every push (the deploy workflow owns main's release build): imports
+# the project, runs the headless smoke test, and captures reference screenshots
+# under a virtual display so the look can be compared with the reference images.
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  GODOT_VERSION: "4.7.2"
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cache Godot and web template
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/godot
+            ~/.local/share/godot/export_templates
+          key: godot-${{ env.GODOT_VERSION }}-web-v1
+
+      - name: Install Godot and the web export template
+        if: steps.cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          base="https://github.com/godotengine/godot-builds/releases/download/${GODOT_VERSION}-stable"
+          tdir="$HOME/.local/share/godot/export_templates/${GODOT_VERSION}.stable"
+          mkdir -p "$HOME/godot" "$tdir" /tmp/dl
+          curl -fsSL -o /tmp/dl/godot.zip "$base/Godot_v${GODOT_VERSION}-stable_linux.x86_64.zip"
+          unzip -q /tmp/dl/godot.zip -d "$HOME/godot"
+          curl -fsSL -o /tmp/dl/templates.zip "$base/Godot_v${GODOT_VERSION}-stable_export_templates.tpz"
+          unzip -q /tmp/dl/templates.zip 'templates/web_nothreads_release.zip' 'templates/version.txt' -d /tmp/dl/t
+          cp /tmp/dl/t/templates/* "$tdir/"
+          rm -rf /tmp/dl
+
+      # Only the screenshots need a display; the import and the smoke test run
+      # headless. Install best-effort so a mirror hiccup never blocks the test.
+      - name: Install a virtual display and software GL (best effort)
+        continue-on-error: true
+        shell: bash
+        run: |
+          sudo apt-get update -o Acquire::Retries=3 || true
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            xvfb libgl1-mesa-dri libegl1-mesa mesa-utils \
+            || sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            xvfb libgl1 libegl1 || true
+
+      - name: Import project
+        shell: bash
+        run: |
+          chmod +x "$HOME/godot/Godot_v${GODOT_VERSION}-stable_linux.x86_64"
+          "$HOME/godot/Godot_v${GODOT_VERSION}-stable_linux.x86_64" --headless --path game --import 2>&1 | tee import.log
+
+      - name: Smoke test
+        shell: bash
+        run: |
+          timeout 900 "$HOME/godot/Godot_v${GODOT_VERSION}-stable_linux.x86_64" --headless --path game --script res://tests/smoke.gd 2>&1 | tee smoke.log
+          # The headless --script run emits engine-teardown leak warnings at exit
+          # ("resources still in use at exit", "RID allocations ... were leaked at
+          # exit") from the autoloads and scene teardown. Those are not test
+          # failures, so filter them out while still catching every real error.
+          if grep -E "SCRIPT ERROR|SHADER ERROR|^ERROR:|^FAIL " smoke.log | grep -vE "still in use at exit|were leaked at exit"; then
+            echo "smoke test reported problems"
+            exit 1
+          fi
+
+      - name: Upload the smoke log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: smoke-log-${{ github.run_number }}
+          path: smoke.log
+          if-no-files-found: ignore
+
+      # The sandbox here cannot reach the artifact CDN, so the log is also
+      # committed to the branch to be read back through the API.
+      - name: Commit the smoke log to the branch
+        if: always()
+        shell: bash
+        run: |
+          mkdir -p ci-logs
+          cp smoke.log "ci-logs/smoke-${GITHUB_RUN_NUMBER}.log" 2>/dev/null || true
+          cp import.log "ci-logs/import-${GITHUB_RUN_NUMBER}.log" 2>/dev/null || true
+          git config user.name "ci"
+          git config user.email "ci@example.com"
+          git add ci-logs
+          if git diff --cached --quiet; then
+            echo "no log changes"
+          else
+            git commit -m "ci: smoke log for run $GITHUB_RUN_NUMBER"
+            git push
+          fi
+
+      - name: Screenshots (best effort)
+        if: always()
+        shell: bash
+        run: |
+          mkdir -p shots
+          Godot="$HOME/godot/Godot_v${GODOT_VERSION}-stable_linux.x86_64"
+          shot() {
+            timeout 150 xvfb-run -a "$Godot" --path game --write-movie "shots/$1.png" --fixed-fps 30 --quit-after 45 \
+              res://scenes/world.tscn -- "--spawn=$2" "--time=$3" >/dev/null 2>&1 || true
+          }
+          shot tower_night tower_look night
+          shot pier_day pier_top day
+          shot inside_day inside day
+          shot top_night top night
+          ls -la shots
+
+      - name: Upload screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: screenshots-${{ github.run_number }}
+          path: shots/*.png
+          if-no-files-found: ignore

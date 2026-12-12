@@ -1,0 +1,36 @@
+Godot Engine v4.7.2.stable.official.ed1daf0bf - https://godotengine.org
+
+SCRIPT ERROR: Parse Error: Too few arguments for "get_bus_effect()" call. Expected at least 2 but received 1.
+          at: GDScript::reload (res://tests/smoke.gd:150)
+SCRIPT ERROR: Parse Error: Could not find type "AudioLowPassFilter" in the current scope.
+          at: GDScript::reload (res://tests/smoke.gd:150)
+SCRIPT ERROR: Parse Error: Too few arguments for "get_bus_effect()" call. Expected at least 2 but received 1.
+          at: GDScript::reload (res://tests/smoke.gd:152)
+SCRIPT ERROR: Parse Error: Could not find type "AudioDistortion" in the current scope.
+          at: GDScript::reload (res://tests/smoke.gd:152)
+SCRIPT ERROR: Parse Error: Cannot infer the type of "bo_missing" variable because the value doesn't have a set type.
+          at: GDScript::reload (res://tests/smoke.gd:157)
+SCRIPT ERROR: Parse Error: Cannot infer the type of "start" variable because the value doesn't have a set type.
+          at: GDScript::reload (res://tests/smoke.gd:231)
+SCRIPT ERROR: Parse Error: The variable type is being inferred from a Variant value, so it will be typed as Variant. (Warning treated as error.)
+          at: GDScript::reload (res://tests/smoke.gd:155)
+SCRIPT ERROR: Parse Error: The variable type is being inferred from a Variant value, so it will be typed as Variant. (Warning treated as error.)
+          at: GDScript::reload (res://tests/smoke.gd:163)
+SCRIPT ERROR: Parse Error: The variable type is being inferred from a Variant value, so it will be typed as Variant. (Warning treated as error.)
+          at: GDScript::reload (res://tests/smoke.gd:166)
+SCRIPT ERROR: Parse Error: The variable type is being inferred from a Variant value, so it will be typed as Variant. (Warning treated as error.)
+          at: GDScript::reload (res://tests/smoke.gd:177)
+SCRIPT ERROR: Parse Error: The variable type is being inferred from a Variant value, so it will be typed as Variant. (Warning treated as error.)
+          at: GDScript::reload (res://tests/smoke.gd:194)
+SCRIPT ERROR: Parse Error: The variable type is being inferred from a Variant value, so it will be typed as Variant. (Warning treated as error.)
+          at: GDScript::reload (res://tests/smoke.gd:198)
+SCRIPT ERROR: Parse Error: The variable type is being inferred from a Variant value, so it will be typed as Variant. (Warning treated as error.)
+          at: GDScript::reload (res://tests/smoke.gd:199)
+SCRIPT ERROR: Parse Error: The variable type is being inferred from a Variant value, so it will be typed as Variant. (Warning treated as error.)
+          at: GDScript::reload (res://tests/smoke.gd:216)
+SCRIPT ERROR: Parse Error: The variable type is being inferred from a Variant value, so it will be typed as Variant. (Warning treated as error.)
+          at: GDScript::reload (res://tests/smoke.gd:228)
+SCRIPT ERROR: Parse Error: The variable type is being inferred from a Variant value, so it will be typed as Variant. (Warning treated as error.)
+          at: GDScript::reload (res://tests/smoke.gd:238)
+ERROR: Failed to load script "res://tests/smoke.gd" with error "Parse error".
+   at: load (modules/gdscript/gdscript_resource_format.cpp:46)

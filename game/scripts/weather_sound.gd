@@ -12,9 +12,9 @@ var _muffle := 0.0
 
 
 func _ready() -> void:
-	_sea = Sfx.loop("sea", -80.0)
-	_wind = Sfx.loop("wind", -80.0)
-	_rain = Sfx.loop("rain", -80.0)
+	_sea = Audio.loop("sea", -80.0)
+	_wind = Audio.loop("wind", -80.0)
+	_rain = Audio.loop("rain", -80.0)
 
 
 func _process(delta: float) -> void:
@@ -31,4 +31,4 @@ func _process(delta: float) -> void:
 func _exit_tree() -> void:
 	for p in [_sea, _wind, _rain]:
 		if p and is_instance_valid(p):
-			Sfx.stop(p)
+			Audio.stop(p)

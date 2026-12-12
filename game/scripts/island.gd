@@ -436,20 +436,20 @@ func _build_boulders() -> void:
 		var sph := SphereMesh.new()
 		sph.radius = 1.0
 		sph.height = 2.0
-		sph.radial_segments = 9
-		sph.rings = 5
+		sph.radial_segments = 12
+		sph.rings = 6
 		var arr := sph.get_mesh_arrays()
 		var verts: PackedVector3Array = arr[Mesh.ARRAY_VERTEX]
 		var idx: PackedInt32Array = arr[Mesh.ARRAY_INDEX]
-		var sx := r * rng.randf_range(0.65, 0.95)
-		var sy := r * rng.randf_range(0.45, 0.75)
-		var sz := r * rng.randf_range(0.65, 0.95)
+		var sx := r * rng.randf_range(0.72, 0.98)
+		var sy := r * rng.randf_range(0.55, 0.82)
+		var sz := r * rng.randf_range(0.72, 0.98)
 		var rot := Basis(Vector3.UP, rng.randf() * TAU)
 		var centre := pos + Vector3(0, sy * 0.2, 0)
 		var moved := PackedVector3Array()
 		for v in verts:
 			var key := Vector3i(roundi(v.x * 40.0), roundi(v.y * 40.0), roundi(v.z * 40.0))
-			var k := 0.78 + float(absi(hash([key, int(item[4])])) % 1000) / 1000.0 * 0.42
+			var k := 0.88 + float(absi(hash([key, int(item[4])])) % 1000) / 1000.0 * 0.24
 			moved.append(centre + rot * (Vector3(v.x * sx, maxf(v.y, -0.4) * sy, v.z * sz) * k))
 		for t in range(0, idx.size(), 3):
 			var p0 := moved[idx[t]]

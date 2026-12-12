@@ -18,6 +18,8 @@ func _init() -> void:
 
 
 func _run() -> void:
+	Audio.muted = true          # the headless audio driver never releases playbacks
+
 	# Palettes
 	_check(Palettes.count() >= 2, "palettes exist")
 	for i in Palettes.count():
@@ -126,6 +128,137 @@ func _run() -> void:
 		_check(FileAccess.file_exists("user://settings.cfg"), "settings file written")
 		s.palette = 0
 		s.save()
+
+	# --- the audio and the game systems -------------------------------------------
+	Audio.muted = true
+
+	# Every sound the game uses exists as an imported asset.
+	var sounds: Array = ["sea", "wind", "rain", "crackle", "gull_loop", "gull1", "gull2", "gull3",
+		"voice_boat_1", "voice_boat_2", "voice_boat_3", "voice_boat_4", "voice_boat_5", "cylinder",
+		"step_gravel1", "step_gravel2", "step_gravel3", "step_wood1", "step_wood2",
+		"door_open", "door_close", "rag", "oil", "wind_clack", "log", "telescope", "signal", "horn",
+		"cylinder_mech", "bed"]
+	var sound_missing: Array = sounds.filter(func(n: String) -> bool: return Audio.stream(n) == null)
+	_check(sound_missing.is_empty(), "every sound asset loads (%s)" % str(sound_missing))
+
+	# The old-film bus chain is applied.
+	var film := root.get_node_or_null("OldFilm")
+	_check(film != null, "OldFilm autoload present")
+	if film:
+		var fi: int = AudioServer.get_bus_index(&"Film")
+		_check(fi != -1, "the Film bus exists")
+		if fi != -1:
+			_check(AudioServer.get_bus_effect(fi, 0) is AudioEffectLowPassFilter, "the Film bus has the low-pass (old-film muffle)")
+		var mi: int = AudioServer.get_bus_index(&"Master")
+		_check(AudioServer.get_bus_effect(mi, 0) is AudioEffectDistortion, "the master bus has the old-film distortion")
+
+	# Boat opening: the short script and its lines' audio.
+	var bo = (load("res://scripts/boat_opening.gd") as GDScript).new() as BoatOpening
+	_check(bo.LINES.size() == 5, "the boat opening has 5 short lines (%d)" % bo.LINES.size())
+	var bo_missing: Array = bo.LINES.map(func(l: Dictionary) -> String: return str(l["audio"])).filter(
+		func(n: String) -> bool: return Audio.stream(n) == null)
+	_check(bo_missing.is_empty(), "every boat-opening line has audio (%s)" % str(bo_missing))
+	bo.free()
+
+	# Tasks: a confirm task completes on one interact; a hold task completes while held.
+	var controls = (load("res://scripts/touch_controls.gd") as GDScript).new() as TouchControls
+	root.add_child(controls)
+	await process_frame
+	var confirm = (load("res://scripts/task.gd") as GDScript).new() as Task
+	confirm.title = "Write the log"
+	confirm.kind = "confirm"
+	confirm.setup(controls)
+	root.add_child(confirm)
+	var done := [false]                        # a lambda captures scalars by value: mutate through an array
+	confirm.completed.connect(func() -> void: done[0] = true)
+	confirm.interact()
+	_check(done[0], "a confirm task completes on one interact")
+	confirm.queue_free()
+
+	var hold = (load("res://scripts/task.gd") as GDScript).new() as Task
+	hold.title = "Clean the lens"
+	hold.kind = "hold"
+	hold.duration = 0.5
+	hold.setup(controls)
+	root.add_child(hold)
+	var hold_done := [false]
+	hold.completed.connect(func() -> void: hold_done[0] = true)
+	hold.interact()
+	controls.interacting = true
+	for i in 90:
+		await process_frame
+	controls.interacting = false
+	_check(hold_done[0], "a hold task completes while the interact button is held")
+	hold.queue_free()
+
+	# Day manager: the routine ends the day and wakes the next one.
+	var day = (load("res://scripts/day_manager.gd") as GDScript).new() as DayManager
+	root.add_child(day)
+	var slept := [false]
+	day.phase_changed.connect(func(p: String) -> void: slept[0] = slept[0] or p == "sleep")
+	var d1 = (load("res://scripts/task.gd") as GDScript).new() as Task
+	var d2 = (load("res://scripts/task.gd") as GDScript).new() as Task
+	d1.kind = "confirm"
+	d2.kind = "confirm"
+	day.setup([d1, d2])
+	day.start_morning()
+	_check(day.objectives.size() == 2, "the day starts with its objectives")
+	d1.interact()
+	_check(day.objectives.size() == 1, "a finished task leaves the objectives")
+	d2.interact()
+	for i in 3:
+		await process_frame
+	_check(slept[0], "an empty routine sends the keeper to sleep")
+	day.wake_next_day()
+	_check(day.day == 2 and day.phase == "morning", "the next day begins (day %d, %s)" % [day.day, day.phase])
+	day.queue_free()
+
+	# The cylinder tutorial: it plays the recorded instructions and completes.
+	var ct = (load("res://scripts/cylinder_tutorial.gd") as GDScript).new() as CylinderTutorial
+	ct.setup(controls)
+	root.add_child(ct)
+	await process_frame
+	_check(ct.TEXT.length() > 100, "the cylinder tutorial carries the instructions")
+	var ct_done := [false]
+	ct.completed.connect(func() -> void: ct_done[0] = true)
+	ct.interact()
+	ct._on_done()
+	_check(ct_done[0], "the cylinder tutorial completes when the recording ends")
+	ct.queue_free()
+
+	# A gull flies its path and cries.
+	var g = (load("res://scripts/gull.gd") as GDScript).new() as Gull
+	root.add_child(g)
+	g.set_path([Vector3(0, 8, 0), Vector3(10, 9, 0), Vector3(10, 7, 10), Vector3(0, 8, 10)])
+	var start: Vector3 = g.global_position
+	for i in 10:
+		await process_frame
+	_check(g.global_position != start, "a gull flies along its path")
+	g.queue_free()
+
+	# The diary writes, notifies and opens.
+	var diary = (load("res://scripts/diary.gd") as GDScript).new() as Diary
+	root.add_child(diary)
+	diary.write(1, "Day 1. The crossing was rough.")
+	_check(diary.entries.has(1), "the diary stores the day's entry")
+	diary.open()
+	_check(diary._open, "the diary opens on the latest entry")
+	diary.close()
+	_check(not diary._open, "the diary closes")
+	diary.queue_free()
+
+	controls.queue_free()
+
+	# Free everything the test added so the engine exits without leak warnings
+	# (physics-body RIDs, textures, nodes). Autoloads are left to the engine.
+	var autoloads := [&"BuildInfo", &"Settings", &"Sfx", &"OldFilm"]
+	for child in root.get_children():
+		if autoloads.has(child.name):
+			continue
+		child.free()
+	# Let the physics and resource servers release the freed RIDs before exit.
+	for i in 4:
+		await physics_frame
 
 	quit(1 if _failed else 0)
 
