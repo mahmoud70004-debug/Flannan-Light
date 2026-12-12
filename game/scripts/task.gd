@@ -62,8 +62,7 @@ func _process(delta: float) -> void:
 
 func _tick() -> void:
 	if sfx != "" and not Audio.muted:
-		Sfx.play(sfx, -8.0)
-
+		Audio.play(sfx, -8.0)
 
 func complete() -> void:
 	if not _active and kind == "hold":

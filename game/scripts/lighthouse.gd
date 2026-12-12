@@ -667,7 +667,7 @@ func _build_beam_and_lamps() -> void:
 	gm.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	gm.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	gm.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
-	gm.billboard_mode = BaseMaterial3D.BILLBOARD_MODE_DISABLED
+	gm.billboard_mode = BaseMaterial3D.BILLBOARD_DISABLED
 	gm.albedo_texture = ggt
 	gm.disable_fog = true
 	var gq := QuadMesh.new()

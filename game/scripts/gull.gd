@@ -43,7 +43,7 @@ func _ready() -> void:
 	_cry.max_distance = 40.0
 	_cry.unit_size = 6.0
 	_cry.attenuation_model = AudioStreamPlayer3D.ATTENUATION_INVERSE_DISTANCE
-	OldFilm.route(_cry)
+	Audio.route(_cry)
 	add_child(_cry)
 
 

@@ -99,7 +99,7 @@ void fragment() {
 	if (rain > 0.0) {
 		lum += rain_at(UV, TIME) * rain;
 	}
-	if (mode == 1 and flicker > 0.0) {
+	if (mode == 1 && flicker > 0.0) {
 		// A slow, irregular brightness wobble: the breathing of an old film print.
 		lum *= 1.0 + flicker * (0.6 + 0.4 * sin(TIME * 8.0 + hash21(UV * 90.0) * 30.0));
 	}

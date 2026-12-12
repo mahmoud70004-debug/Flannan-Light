@@ -126,7 +126,7 @@ func _build_world() -> void:
 		_time = t
 	_vignette = Atmosphere.apply(_time, _env, _sun, _island, _lighthouse)
 
-	Sfx.world = _island
+	Audio.set_world(_island)
 	_weather = WeatherSound.new()
 	_weather.rain = float(Atmosphere.PRESETS[_time].get("rain", 0.0))
 	_view.add_child(_weather)
@@ -455,8 +455,7 @@ func _steps(delta: float, indoors: bool) -> void:
 		name = "step_wood2"
 	if not indoors and randf() < 0.6:
 		name = "step_gravel%d" % (randi_range(2, 3))
-	Sfx.play_at(name, _player.global_position, -10.0, 8.0)
-
+	Audio.play_at(name, _player.global_position, -10.0, 8.0)
 
 func _objective_text() -> String:
 	if _day.objectives.is_empty():

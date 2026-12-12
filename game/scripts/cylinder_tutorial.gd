@@ -30,7 +30,7 @@ func _ready() -> void:
 	super._ready()
 	_player = AudioStreamPlayer.new()
 	_player.stream = Audio.stream("cylinder")
-	OldFilm.route(_player)
+	Audio.route(_player)
 	_player.volume_db = 0.0
 	_player.finished.connect(_on_done)
 	add_child(_player)
@@ -56,7 +56,7 @@ func interact() -> void:
 		return
 	_playing = true
 	if not Audio.muted:
-		Sfx.play("cylinder_mech", -8.0)
+		Audio.play("cylinder_mech", -8.0)
 	_sub.text = TEXT
 	_sub.visible = true
 	if Audio.muted:

@@ -45,8 +45,7 @@ func start_sleep() -> void:
 	phase = "sleep"
 	phase_changed.emit(phase)
 	if not Audio.muted:
-		Sfx.play("bed", -6.0)
-
+		Audio.play("bed", -6.0)
 
 func wake_next_day() -> void:
 	day += 1

@@ -49,7 +49,7 @@ func _apply() -> void:
 
 
 ## Route a player to the filtered chain. Call once per player at setup.
-static func route(p: Node) -> void:
+func route(p: Node) -> void:
 	if p is AudioStreamPlayer:
 		(p as AudioStreamPlayer).bus = FILM_BUS
 	elif p is AudioStreamPlayer3D:
