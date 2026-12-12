@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { GameView } from './components/GameView';
 import { TitleScreen } from './components/TitleScreen';
 import { AudioEngine } from './game/audio';
+import { enterLandscapeFullscreen } from './game/fullscreen';
 import { loadSettings, saveSettings, type GameSettings } from './game/settings';
 
 export function App() {
@@ -20,6 +21,7 @@ export function App() {
   const handleStart = (shouldContinue: boolean) => {
     AudioEngine.muted = settings.muted;
     AudioEngine.unlock();
+    void enterLandscapeFullscreen();
     setContinueWatch(shouldContinue);
     setScreen('game');
   };

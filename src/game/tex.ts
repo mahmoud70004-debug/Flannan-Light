@@ -193,7 +193,8 @@ export const Tex = {
     }
     // World-space triplanar UV projection & Whiteout normal blending so any mesh shares consistent texel density
     const invTile = 1.0 / tileM;
-    mat.customProgramCacheKey = () => `triplanar_v2_${invTile.toFixed(4)}`;
+    const hasNorm = normalStrength > 0 ? 1 : 0;
+    mat.customProgramCacheKey = () => `triplanar_v3_${invTile.toFixed(4)}_${hasNorm}`;
     mat.onBeforeCompile = (shader) => {
       shader.uniforms.uTriScale = { value: invTile };
       shader.vertexShader = shader.vertexShader
@@ -208,7 +209,8 @@ export const Tex = {
           `#include <worldpos_vertex>
           vec4 triWp = modelMatrix * vec4(transformed, 1.0);
           vTriWorldPos = triWp.xyz;
-          vTriWorldNorm = normalize(mat3(modelMatrix) * objectNormal);`,
+          vec3 triWnRaw = mat3(modelMatrix) * objectNormal;
+          vTriWorldNorm = length(triWnRaw) > 0.0001 ? normalize(triWnRaw) : vec3(0.0, 1.0, 0.0);`,
         );
       shader.fragmentShader = shader.fragmentShader
         .replace(
@@ -229,7 +231,7 @@ export const Tex = {
             return tx * an.x + ty * an.y + tz * an.z;
           }
           vec3 sampleTriplanarNormal(sampler2D ntex, vec3 wp, vec3 wn, float s, vec2 nScale) {
-            vec3 nrm = normalize(wn);
+            vec3 nrm = length(wn) > 0.0001 ? normalize(wn) : vec3(0.0, 1.0, 0.0);
             vec3 an = triWeights(nrm);
             vec3 tX = texture2D(ntex, wp.zy * s).xyz * 2.0 - 1.0;
             vec3 tY = texture2D(ntex, wp.xz * s).xyz * 2.0 - 1.0;
@@ -240,7 +242,8 @@ export const Tex = {
             vec3 dX = vec3(0.0, tX.y, tX.x);
             vec3 dY = vec3(tY.x, 0.0, tY.y);
             vec3 dZ = vec3(tZ.x, tZ.y, 0.0);
-            return normalize(nrm + dX * an.x + dY * an.y + dZ * an.z);
+            vec3 res = nrm + dX * an.x + dY * an.y + dZ * an.z;
+            return length(res) > 0.0001 ? normalize(res) : nrm;
           }`,
         )
         .replace(

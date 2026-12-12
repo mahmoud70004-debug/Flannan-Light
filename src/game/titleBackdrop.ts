@@ -46,10 +46,11 @@ export class TitleBackdropRenderer {
     this.scene.background = p.sky_horizon.clone();
     this.scene.fog = new THREE.FogExp2(p.fog.getHex(), 0.017);
 
-    const sun = new THREE.DirectionalLight(0xffffff, 1.1);
-    sun.position.set(-18, 12, 16);
-    const hemi = new THREE.HemisphereLight(0xa0a4a8, 0x161718, 0.55);
-    this.scene.add(sun, hemi);
+    const sun = new THREE.DirectionalLight(0xffffff, 2.6);
+    sun.position.set(16, 18, 22);
+    const hemi = new THREE.HemisphereLight(0xb8bcc2, 0x26282a, 1.15);
+    const ambient = new THREE.AmbientLight(0xd0d4da, 0.45);
+    this.scene.add(sun, hemi, ambient);
 
     // Stormy sky dome
     this.skyUniforms = {

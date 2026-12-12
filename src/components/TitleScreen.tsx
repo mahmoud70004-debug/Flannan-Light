@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { isFullscreen, toggleLandscapeFullscreen } from '../game/fullscreen';
 import { loadWatchProgress } from '../game/gameEngine';
 import { paletteName } from '../game/palettes';
 import type { GameSettings } from '../game/settings';
@@ -19,8 +20,19 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
   const backdropMountRef = useRef<HTMLDivElement | null>(null);
   const backdropRef = useRef<TitleBackdropRenderer | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [full, setFull] = useState(() => isFullscreen());
   const saved = loadWatchProgress();
   const hasSavedWatch = saved.day > 1;
+
+  useEffect(() => {
+    const onFs = () => setFull(isFullscreen());
+    document.addEventListener('fullscreenchange', onFs);
+    document.addEventListener('webkitfullscreenchange', onFs);
+    return () => {
+      document.removeEventListener('fullscreenchange', onFs);
+      document.removeEventListener('webkitfullscreenchange', onFs);
+    };
+  }, []);
 
   useEffect(() => {
     const el = backdropMountRef.current;
@@ -57,13 +69,22 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
             <span>Northern Lighthouse Board</span>
           </div>
 
-          <button
-            type="button"
-            onClick={() => onUpdateSettings({ ...settings, muted: !settings.muted })}
-            className="min-h-[42px] px-4 border border-white/20 bg-black/55 hover:bg-black/80 text-[13px] text-white/85 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
-          >
-            {settings.muted ? 'Sound: Off' : 'Sound: On'}
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => void toggleLandscapeFullscreen().then(setFull)}
+              className="min-h-[42px] px-3.5 border border-white/20 bg-black/55 hover:bg-black/80 text-[13px] text-white/85 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+            >
+              {full ? 'Exit Full' : 'Fullscreen'}
+            </button>
+            <button
+              type="button"
+              onClick={() => onUpdateSettings({ ...settings, muted: !settings.muted })}
+              className="min-h-[42px] px-4 border border-white/20 bg-black/55 hover:bg-black/80 text-[13px] text-white/85 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+            >
+              {settings.muted ? 'Sound: Off' : 'Sound: On'}
+            </button>
+          </div>
         </div>
 
         <div className="max-w-[520px] flex flex-col gap-5 my-auto">

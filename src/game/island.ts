@@ -163,7 +163,8 @@ export class Island {
             const r = colAttr.getX(i);
             const g = colAttr.getY(i);
             const b = colAttr.getZ(i);
-            const l = r * 0.299 + g * 0.587 + b * 0.114;
+            const raw = Math.max(0, r * 0.299 + g * 0.587 + b * 0.114);
+            const l = Math.min(1.15, Math.pow(raw, 0.55) * 0.72 + 0.34);
             grey[i * 3] = l;
             grey[i * 3 + 1] = l;
             grey[i * 3 + 2] = l;

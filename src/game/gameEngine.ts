@@ -113,8 +113,9 @@ export class FlannanGameEngine {
   private gulls!: GullSpawner;
   private boat: BoatOpening;
 
-  private sun = new THREE.DirectionalLight(0xffffff, 1.35);
-  private hemi = new THREE.HemisphereLight(0xd8dce0, 0x202224, 0.45);
+  private sun = new THREE.DirectionalLight(0xffffff, 2.8);
+  private hemi = new THREE.HemisphereLight(0xd8dce0, 0x36383c, 1.25);
+  private ambient = new THREE.AmbientLight(0xd8dce0, 0.55);
   private timePreset: TimePresetName = 'day';
   private baseVignette = 0.18;
   private indoors = false;
@@ -194,10 +195,10 @@ export class FlannanGameEngine {
         this.subtitle = sub;
         this.emitHud();
       },
-      (op) => {
-        this.fadeInstant = false;
+      (op, instant = false) => {
+        this.fadeInstant = instant;
         this.fadeOpacity = op;
-        this.emitHud();
+        if (!instant) this.emitHud();
       },
       () => {
         this.phase = 'morning';
@@ -275,7 +276,9 @@ export class FlannanGameEngine {
     this.sun.shadow.camera.bottom = -d;
     this.sun.shadow.bias = -0.0015;
     this.scene.add(this.sun);
+    this.scene.add(this.sun.target);
     this.scene.add(this.hemi);
+    this.scene.add(this.ambient);
 
     const lhPos = this.island.lighthousePosition();
     const lhYaw = this.island.towerYaw();
@@ -344,13 +347,16 @@ export class FlannanGameEngine {
     this.scene.background = p.sky_horizon.clone();
     this.scene.fog = new THREE.FogExp2(p.fog.getHex(), p.fog_density);
     this.hemi.color.copy(p.sky_horizon);
-    this.hemi.groundColor.copy(p.ambient).multiplyScalar(0.5);
-    this.hemi.intensity = p.night ? 0.25 : 0.48;
+    this.hemi.groundColor.copy(p.ambient).multiplyScalar(0.85);
+    this.hemi.intensity = p.night ? 0.45 : name === 'dusk' ? 0.9 : 1.35;
+    this.ambient.color.copy(p.ambient);
+    this.ambient.intensity = p.night ? 0.22 : name === 'dusk' ? 0.36 : 0.58;
 
-    this.sun.position.copy(p.light_dir).multiplyScalar(60);
-    this.sun.target.position.copy(this.island.lighthousePosition());
+    const lh = this.island.lighthousePosition();
+    this.sun.position.copy(lh).addScaledVector(p.light_dir, 65);
+    this.sun.target.position.copy(lh);
     this.sun.target.updateMatrixWorld();
-    this.sun.intensity = p.light_energy;
+    this.sun.intensity = p.light_energy * (p.night ? 1.85 : 2.15);
 
     this.island.setSky(p);
     this.island.setSea(p.sea_base, p.sea_glint);
@@ -628,6 +634,10 @@ export class FlannanGameEngine {
 
   public lookBy(dx: number, dy: number): void {
     if (!this.ready) return;
+    if (!this.boat.done) {
+      this.boat.lookBy(dx * this.settings.look_sensitivity, dy * this.settings.look_sensitivity);
+      return;
+    }
     this.player.lookBy(dx, dy, this.settings.look_sensitivity);
   }
 
@@ -722,19 +732,25 @@ export class FlannanGameEngine {
     }
 
     const preset = ATMOSPHERE_PRESETS[this.timePreset];
+    const baseSun = preset.light_energy * (preset.night ? 1.85 : 2.15);
+    const baseHemi = preset.night ? 0.45 : this.timePreset === 'dusk' ? 0.9 : 1.35;
+    const baseAmb = preset.night ? 0.22 : this.timePreset === 'dusk' ? 0.36 : 0.58;
     if (underground) {
       this.sun.intensity = 0;
-      this.hemi.intensity = 0.03;
+      this.hemi.intensity = 0.08;
+      this.ambient.intensity = 0.06;
       (this.scene.fog as THREE.FogExp2).density = 0.004;
       this.island.setSeaFogDensity(0.004);
     } else if (indoors) {
-      this.sun.intensity = preset.light_energy * (this.settings.shadows >= 1 && !this.isSoftwareGl ? 0.72 : 0.12);
-      this.hemi.intensity = preset.night ? 0.14 : 0.28;
+      this.sun.intensity = baseSun * (this.settings.shadows >= 1 && !this.isSoftwareGl ? 0.65 : 0.16);
+      this.hemi.intensity = preset.night ? 0.32 : 0.65;
+      this.ambient.intensity = preset.night ? 0.16 : 0.34;
       (this.scene.fog as THREE.FogExp2).density = preset.fog_density * 0.2;
       this.island.setSeaFogDensity(preset.fog_density * 0.2);
     } else {
-      this.sun.intensity = preset.light_energy;
-      this.hemi.intensity = preset.night ? 0.25 : 0.48;
+      this.sun.intensity = baseSun;
+      this.hemi.intensity = baseHemi;
+      this.ambient.intensity = baseAmb;
       (this.scene.fog as THREE.FogExp2).density = preset.fog_density;
       this.island.setSeaFogDensity(preset.fog_density);
     }

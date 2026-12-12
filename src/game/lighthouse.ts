@@ -927,7 +927,7 @@ export class Lighthouse extends RoomKit {
 
   private buildInteriorLights(): void {
     for (const p of [new THREE.Vector3(0, 2.8, 0.3), new THREE.Vector3(0, 8.5, 0), new THREE.Vector3(0, 14.0, 0)]) {
-      const l = new THREE.PointLight(0xffffff, 2.2, 8.0, 1.2);
+      const l = new THREE.PointLight(0xffffff, 4.6, 11.0, 1.0);
       l.position.copy(p);
       this.group.add(l);
       this.interiorLights.push(l);
@@ -1062,7 +1062,7 @@ export class Lighthouse extends RoomKit {
     this.gateMesh = this.makeLampMesh(gPos);
     this.group.add(this.gateMesh);
     this.batchBox(new THREE.Vector3(0.05, 0.05, 0.3), gPos.clone().add(new THREE.Vector3(0, 0.15, -0.12)), this._iron, 1);
-    this.gateLight = new THREE.PointLight(0xffffff, 3.2, 8.0, 1.3);
+    this.gateLight = new THREE.PointLight(0xffffff, 5.5, 10.0, 1.1);
     this.gateLight.position.copy(gPos).add(new THREE.Vector3(0, 0, 0.2));
     this.group.add(this.gateLight);
   }

@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { AudioEngine } from '../game/audio';
+import { isFullscreen, toggleLandscapeFullscreen } from '../game/fullscreen';
 import { FlannanGameEngine, type HudSnapshot } from '../game/gameEngine';
 import type { GameSettings } from '../game/settings';
 import { SettingsModal } from './SettingsModal';
@@ -60,6 +61,7 @@ export const GameView: React.FC<GameViewProps> = ({
   const [selectedDiaryDay, setSelectedDiaryDay] = useState<number | null>(null);
   const [pauseOpen, setPauseOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [full, setFull] = useState(() => isFullscreen());
   const [hasUsedTouch, setHasUsedTouch] = useState(() =>
     typeof window !== 'undefined' && window.matchMedia?.('(pointer: coarse)').matches,
   );
@@ -102,6 +104,8 @@ export const GameView: React.FC<GameViewProps> = ({
     engineRef.current = engine;
 
     const handleResize = () => {
+      setFull(isFullscreen());
+      engine.handleResize();
       const next = getControlGeometry(window.innerWidth, window.innerHeight);
       setGeom(next);
       if (stickRef.current.id === null) {
@@ -122,6 +126,9 @@ export const GameView: React.FC<GameViewProps> = ({
     };
     handleResize();
     window.addEventListener('resize', handleResize);
+    window.addEventListener('orientationchange', handleResize);
+    document.addEventListener('fullscreenchange', handleResize);
+    document.addEventListener('webkitfullscreenchange', handleResize);
 
     const syncKeyboardMove = () => {
       if (stickRef.current.id !== null || pauseRef.current) {
@@ -189,6 +196,9 @@ export const GameView: React.FC<GameViewProps> = ({
 
     return () => {
       window.removeEventListener('resize', handleResize);
+      window.removeEventListener('orientationchange', handleResize);
+      document.removeEventListener('fullscreenchange', handleResize);
+      document.removeEventListener('webkitfullscreenchange', handleResize);
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
       document.removeEventListener('mousemove', onMouseMove);
@@ -424,6 +434,15 @@ export const GameView: React.FC<GameViewProps> = ({
             Diary ({diaryDays.length})
           </button>
         )}
+        {!full && (
+          <button
+            type="button"
+            onClick={() => void toggleLandscapeFullscreen().then(setFull)}
+            className="min-h-[42px] px-3.5 bg-black/60 hover:bg-black/85 border border-white/25 text-white/90 text-[13px] whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            Fullscreen
+          </button>
+        )}
         <button
           type="button"
           onClick={() => onUpdateSettings({ ...settings, muted: !settings.muted })}
@@ -483,6 +502,13 @@ export const GameView: React.FC<GameViewProps> = ({
       {hud.prompt && !pauseOpen && !diaryOpen && (
         <div className="pointer-events-none fixed bottom-[132px] sm:bottom-[104px] left-1/2 -translate-x-1/2 z-20 px-4 py-1.5 bg-black/65 border border-white/20 text-[15px] sm:text-[17px] text-white whitespace-nowrap">
           {hud.prompt}
+        </div>
+      )}
+
+      {/* Subtle Boat Opening look hint */}
+      {hud.boatActive && hud.fadeOpacity < 0.25 && !pauseOpen && (
+        <div className="pointer-events-none fixed top-5 left-5 z-40 text-[12px] text-white/55 tracking-wide whitespace-nowrap">
+          Drag to look around
         </div>
       )}
 
@@ -600,6 +626,13 @@ export const GameView: React.FC<GameViewProps> = ({
               className="min-h-[46px] bg-[#f4f4f2] hover:bg-white text-black font-medium text-[14px] cursor-pointer"
             >
               Resume Watch
+            </button>
+            <button
+              type="button"
+              onClick={() => void toggleLandscapeFullscreen().then(setFull)}
+              className="min-h-[46px] bg-white/5 hover:bg-white/15 border border-white/20 text-white text-[14px] cursor-pointer"
+            >
+              {full ? 'Exit Fullscreen' : 'Enter Landscape Fullscreen'}
             </button>
             <button
               type="button"

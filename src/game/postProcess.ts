@@ -32,6 +32,7 @@ export class PostProcessPipeline {
       type: THREE.UnsignedByteType,
       depthBuffer: true,
     });
+    this.target.texture.colorSpace = THREE.SRGBColorSpace;
 
     this.uniforms = {
       tDiffuse: { value: this.target.texture },
