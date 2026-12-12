@@ -17,7 +17,7 @@ var _sleeping := false
 func setup(tasks: Array) -> void:
 	for t in tasks:
 		if t is Task:
-			(t as Task).completed.connect(_on_task_done)
+			(t as Task).completed.connect(func(): _on_task_done(t))
 	set_objectives(tasks)
 
 

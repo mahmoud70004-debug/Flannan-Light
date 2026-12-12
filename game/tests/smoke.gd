@@ -249,6 +249,17 @@ func _run() -> void:
 
 	controls.queue_free()
 
+	# Free everything the test added so the engine exits without leak warnings
+	# (physics-body RIDs, textures, nodes). Autoloads are left to the engine.
+	var autoloads := [&"BuildInfo", &"Settings", &"Sfx", &"OldFilm"]
+	for child in root.get_children():
+		if autoloads.has(child.name):
+			continue
+		child.free()
+	# Let the physics and resource servers release the freed RIDs before exit.
+	for i in 4:
+		await physics_frame
+
 	quit(1 if _failed else 0)
 
 

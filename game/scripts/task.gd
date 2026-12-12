@@ -71,7 +71,7 @@ func complete() -> void:
 	_progress = 0.0
 	prompt = _base_prompt
 	interacted.emit()
-	completed.emit(self)
+	completed.emit()
 
 
 func progress() -> float:
