@@ -27,7 +27,7 @@ func _ready() -> void:
 	_prompt.offset_top = -250
 	_prompt.offset_left = -300
 	_prompt.offset_right = 300
-	_prompt.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_prompt.horizontal_alignment = Control.HORIZONTAL_ALIGNMENT_CENTER
 	_prompt.add_theme_font_size_override("font_size", 30)
 	_prompt.add_theme_color_override("font_outline_color", Color.BLACK)
 	_prompt.add_theme_constant_override("outline_size", 8)

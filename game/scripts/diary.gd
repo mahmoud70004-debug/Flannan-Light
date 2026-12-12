@@ -21,7 +21,7 @@ func _ready() -> void:
 	_notice.offset_left = -240.0
 	_notice.offset_right = 240.0
 	_notice.offset_bottom = -70.0
-	_notice.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_notice.horizontal_alignment = Control.HORIZONTAL_ALIGNMENT_CENTER
 	_notice.add_theme_font_size_override("font_size", 24)
 	_notice.pressed.connect(open)
 	_notice.visible = false

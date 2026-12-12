@@ -43,7 +43,7 @@ func _ready() -> void:
 	_sub.offset_top = -210
 	_sub.offset_left = -480
 	_sub.offset_right = 480
-	_sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_sub.horizontal_alignment = Control.HORIZONTAL_ALIGNMENT_CENTER
 	_sub.add_theme_font_size_override("font_size", 22)
 	_sub.add_theme_color_override("font_outline_color", Color.BLACK)
 	_sub.add_theme_constant_override("outline_size", 6)

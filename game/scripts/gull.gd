@@ -34,7 +34,6 @@ func _ready() -> void:
 	add_child(_wing_r)
 	_wing_l.rotation.z = WING_FLAP
 	_wing_r.rotation.z = -WING_FLAP
-	self.layers = 1
 	self.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 
 	_cry = AudioStreamPlayer3D.new()

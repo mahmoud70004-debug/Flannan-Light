@@ -139,7 +139,7 @@ func _run() -> void:
 		"door_open", "door_close", "rag", "oil", "wind_clack", "log", "telescope", "signal", "horn",
 		"cylinder_mech", "bed"]
 	var sound_missing: Array = sounds.filter(func(n: String) -> bool: return Audio.stream(n) == null)
-	_check(sound_missing.is_empty(), "every sound asset loads (%s)" % sound_missing)
+	_check(sound_missing.is_empty(), "every sound asset loads (%s)" % str(sound_missing))
 
 	# The old-film bus chain is applied.
 	var film := root.get_node_or_null("OldFilm")
@@ -157,7 +157,7 @@ func _run() -> void:
 	_check(bo.LINES.size() == 5, "the boat opening has 5 short lines (%d)" % bo.LINES.size())
 	var bo_missing: Array = bo.LINES.map(func(l: Dictionary) -> String: return str(l["audio"])).filter(
 		func(n: String) -> bool: return Audio.stream(n) == null)
-	_check(bo_missing.is_empty(), "every boat-opening line has audio (%s)" % bo_missing)
+	_check(bo_missing.is_empty(), "every boat-opening line has audio (%s)" % str(bo_missing))
 	bo.free()
 
 	# Tasks: a confirm task completes on one interact; a hold task completes while held.
