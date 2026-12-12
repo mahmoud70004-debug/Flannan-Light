@@ -1,0 +1,286 @@
+import * as THREE from 'three';
+
+const LOOPS = new Set(['sea', 'wind', 'rain', 'crackle', 'gull_loop']);
+
+export function dbToGain(db: number): number {
+  if (db <= -79) return 0;
+  return Math.pow(10, db / 20);
+}
+
+export function linearToDb(lin: number): number {
+  return 20 * Math.log10(Math.max(lin, 0.0001));
+}
+
+function makeDistortionCurve(drive: number): Float32Array<ArrayBuffer> {
+  const n = 256;
+  const buf = new ArrayBuffer(n * 4);
+  const curve = new Float32Array(buf);
+  const k = drive * 20;
+  for (let i = 0; i < n; i++) {
+    const x = (i * 2) / n - 1;
+    curve[i] = k === 0 ? x : ((1 + k) * x) / (1 + k * Math.abs(x));
+  }
+  return curve;
+}
+
+export interface PlayingSound {
+  stop: () => void;
+  setVolumeDb: (db: number) => void;
+  setPosition?: (pos: THREE.Vector3) => void;
+  onEnded?: (cb: () => void) => void;
+}
+
+class SoundEngine {
+  private ctx: AudioContext | null = null;
+  private masterGain: GainNode | null = null;
+  private filmLowPass: BiquadFilterNode | null = null;
+  private buffers = new Map<string, AudioBuffer>();
+  private loading = new Map<string, Promise<AudioBuffer | null>>();
+  private crackleSrc: AudioBufferSourceNode | null = null;
+  private activeLoops = new Set<AudioBufferSourceNode>();
+  public muted = false;
+
+  public unlock(): void {
+    if (!this.ctx) {
+      const AC = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      if (!AC) return;
+      this.ctx = new AC();
+      this.masterGain = this.ctx.createGain();
+      this.masterGain.gain.value = 1.0;
+
+      const shaper = this.ctx.createWaveShaper();
+      shaper.curve = makeDistortionCurve(0.05);
+      shaper.oversample = '2x';
+
+      this.filmLowPass = this.ctx.createBiquadFilter();
+      this.filmLowPass.type = 'lowpass';
+      this.filmLowPass.frequency.value = 3800;
+      this.filmLowPass.Q.value = 0.7;
+
+      this.filmLowPass.connect(shaper);
+      shaper.connect(this.masterGain);
+      this.masterGain.connect(this.ctx.destination);
+    }
+    if (this.ctx.state === 'suspended') {
+      void this.ctx.resume();
+    }
+    void this.startCrackle();
+  }
+
+  private async startCrackle(): Promise<void> {
+    if (this.crackleSrc || !this.ctx || !this.masterGain) return;
+    const buf = await this.load('crackle');
+    if (!buf || !this.ctx || !this.masterGain || this.crackleSrc) return;
+    const src = this.ctx.createBufferSource();
+    src.buffer = buf;
+    src.loop = true;
+    const g = this.ctx.createGain();
+    g.gain.value = dbToGain(-26);
+    src.connect(g);
+    g.connect(this.masterGain);
+    src.start();
+    this.crackleSrc = src;
+  }
+
+  public async load(name: string): Promise<AudioBuffer | null> {
+    if (this.buffers.has(name)) return this.buffers.get(name)!;
+    if (this.loading.has(name)) return this.loading.get(name)!;
+    if (!this.ctx) this.unlock();
+    if (!this.ctx) return null;
+    const ctx = this.ctx;
+    const p = (async () => {
+      try {
+        const base = import.meta.env.BASE_URL.endsWith('/')
+          ? import.meta.env.BASE_URL
+          : `${import.meta.env.BASE_URL}/`;
+        const res = await fetch(`${base}assets/audio/${name}.ogg`);
+        if (!res.ok) return null;
+        const arr = await res.arrayBuffer();
+        const decoded = await ctx.decodeAudioData(arr);
+        this.buffers.set(name, decoded);
+        return decoded;
+      } catch {
+        return null;
+      }
+    })();
+    this.loading.set(name, p);
+    return p;
+  }
+
+  public warm(names: string[]): void {
+    for (const n of names) {
+      void this.load(n);
+    }
+  }
+
+  public updateListener(pos: THREE.Vector3, forward: THREE.Vector3, up: THREE.Vector3): void {
+    if (!this.ctx) return;
+    const l = this.ctx.listener;
+    if (l.positionX) {
+      l.positionX.value = pos.x;
+      l.positionY.value = pos.y;
+      l.positionZ.value = pos.z;
+      l.forwardX.value = forward.x;
+      l.forwardY.value = forward.y;
+      l.forwardZ.value = forward.z;
+      l.upX.value = up.x;
+      l.upY.value = up.y;
+      l.upZ.value = up.z;
+    } else if (l.setPosition) {
+      l.setPosition(pos.x, pos.y, pos.z);
+      l.setOrientation(forward.x, forward.y, forward.z, up.x, up.y, up.z);
+    }
+  }
+
+  public async play(name: string, volumeDb = 0, onEnded?: () => void): Promise<PlayingSound | null> {
+    if (this.muted) {
+      onEnded?.();
+      return null;
+    }
+    this.unlock();
+    const buf = await this.load(name);
+    if (!buf || !this.ctx || !this.filmLowPass) {
+      onEnded?.();
+      return null;
+    }
+    const src = this.ctx.createBufferSource();
+    src.buffer = buf;
+    src.loop = LOOPS.has(name);
+    const g = this.ctx.createGain();
+    g.gain.value = dbToGain(volumeDb);
+    src.connect(g);
+    g.connect(this.filmLowPass);
+    let stopped = false;
+    src.onended = () => {
+      this.activeLoops.delete(src);
+      if (!stopped) onEnded?.();
+    };
+    if (src.loop) this.activeLoops.add(src);
+    src.start();
+    return {
+      stop: () => {
+        stopped = true;
+        this.activeLoops.delete(src);
+        try {
+          src.stop();
+        } catch {
+          // ignore
+        }
+      },
+      setVolumeDb: (db: number) => {
+        g.gain.value = dbToGain(db);
+      },
+    };
+  }
+
+  public async playAt(
+    name: string,
+    pos: THREE.Vector3,
+    volumeDb = 0,
+    maxDist = 14.0,
+    refDist = 2.5,
+  ): Promise<PlayingSound | null> {
+    if (this.muted) return null;
+    this.unlock();
+    const buf = await this.load(name);
+    if (!buf || !this.ctx || !this.filmLowPass) return null;
+    const src = this.ctx.createBufferSource();
+    src.buffer = buf;
+    const g = this.ctx.createGain();
+    g.gain.value = dbToGain(volumeDb);
+
+    const panner = this.ctx.createPanner();
+    panner.panningModel = 'HRTF';
+    panner.distanceModel = 'inverse';
+    panner.refDistance = refDist;
+    panner.maxDistance = maxDist;
+    panner.rolloffFactor = 1.0;
+    panner.positionX.value = pos.x;
+    panner.positionY.value = pos.y;
+    panner.positionZ.value = pos.z;
+
+    src.connect(g);
+    g.connect(panner);
+    panner.connect(this.filmLowPass);
+    src.start();
+    return {
+      stop: () => {
+        try {
+          src.stop();
+        } catch {
+          // ignore
+        }
+      },
+      setVolumeDb: (db: number) => {
+        g.gain.value = dbToGain(db);
+      },
+      setPosition: (p: THREE.Vector3) => {
+        panner.positionX.value = p.x;
+        panner.positionY.value = p.y;
+        panner.positionZ.value = p.z;
+      },
+    };
+  }
+
+  public stopAllLoops(): void {
+    for (const src of this.activeLoops) {
+      try {
+        src.stop();
+      } catch {
+        // ignore
+      }
+    }
+    this.activeLoops.clear();
+  }
+}
+
+export const AudioEngine = new SoundEngine();
+
+export class WeatherSoundController {
+  public rain = 0.25;
+  public underground = false;
+  private muffle = 0;
+  private sea: PlayingSound | null = null;
+  private wind: PlayingSound | null = null;
+  private rainSnd: PlayingSound | null = null;
+  private disposed = false;
+
+  public async start(): Promise<void> {
+    const [sea, wind, rainSnd] = await Promise.all([
+      AudioEngine.play('sea', -80),
+      AudioEngine.play('wind', -80),
+      AudioEngine.play('rain', -80),
+    ]);
+    if (this.disposed) {
+      sea?.stop();
+      wind?.stop();
+      rainSnd?.stop();
+      return;
+    }
+    this.sea = sea;
+    this.wind = wind;
+    this.rainSnd = rainSnd;
+  }
+
+  public update(delta: number): void {
+    const target = this.underground ? 1 : 0;
+    const step = delta * 1.5;
+    if (this.muffle < target) this.muffle = Math.min(target, this.muffle + step);
+    else if (this.muffle > target) this.muffle = Math.max(target, this.muffle - step);
+
+    const m = -18.0 * this.muffle;
+    this.sea?.setVolumeDb(-6.0 + m);
+    this.wind?.setVolumeDb(-11.0 + m * 1.2);
+    this.rainSnd?.setVolumeDb(linearToDb(Math.max(this.rain, 0.001)) - 4.0 + m * 1.3);
+  }
+
+  public dispose(): void {
+    this.disposed = true;
+    this.sea?.stop();
+    this.wind?.stop();
+    this.rainSnd?.stop();
+    this.sea = null;
+    this.wind = null;
+    this.rainSnd = null;
+  }
+}

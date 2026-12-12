@@ -1,0 +1,256 @@
+import * as THREE from 'three';
+import { applyPaletteUniforms } from './palettes';
+import type { GameSettings } from './settings';
+
+export function detectSoftwareGl(): boolean {
+  try {
+    const canvas = document.createElement('canvas');
+    const gl = canvas.getContext('webgl2');
+    if (!gl) return true;
+    const ext = gl.getExtension('WEBGL_debug_renderer_info');
+    const param = ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER;
+    const gpu = String(gl.getParameter(param) || '');
+    gl.getExtension('WEBGL_lose_context')?.loseContext();
+    return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
+  } catch {
+    return true;
+  }
+}
+
+export class PostProcessPipeline {
+  public target: THREE.WebGLRenderTarget;
+  private postScene = new THREE.Scene();
+  private postCamera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+  public uniforms: Record<string, THREE.IUniform>;
+  private quadMesh: THREE.Mesh;
+
+  constructor(width: number, height: number) {
+    this.target = new THREE.WebGLRenderTarget(width, height, {
+      minFilter: THREE.NearestFilter,
+      magFilter: THREE.NearestFilter,
+      format: THREE.RGBAFormat,
+      type: THREE.UnsignedByteType,
+      depthBuffer: true,
+    });
+
+    this.uniforms = {
+      tDiffuse: { value: this.target.texture },
+      uTexSize: { value: new THREE.Vector2(width, height) },
+      uTime: { value: 0 },
+      levels: { value: 4 },
+      c0: { value: new THREE.Vector3(0, 0, 0) },
+      c1: { value: new THREE.Vector3(0.3, 0.3, 0.3) },
+      c2: { value: new THREE.Vector3(0.6, 0.6, 0.6) },
+      c3: { value: new THREE.Vector3(0.9, 0.9, 0.9) },
+      c4: { value: new THREE.Vector3(1, 1, 1) },
+      c5: { value: new THREE.Vector3(1, 1, 1) },
+      brightness: { value: 1.15 },
+      contrast: { value: 1.25 },
+      dither_amount: { value: 0.3 },
+      dither_cell: { value: 1 },
+      vignette: { value: 0.18 },
+      edge_strength: { value: 0.1 },
+      edge_threshold: { value: 0.12 },
+      mode: { value: 1 },
+      grain: { value: 0.05 },
+      halation: { value: 0.7 },
+      flicker: { value: 0.035 },
+      photo_levels: { value: 24 },
+      rain: { value: 0.25 },
+      warm_tint: { value: new THREE.Vector3(1.2, 0.9, 0.62) },
+      warm_gain: { value: 1.0 },
+    };
+
+    const mat = new THREE.ShaderMaterial({
+      uniforms: this.uniforms,
+      depthTest: false,
+      depthWrite: false,
+      vertexShader: `
+        varying vec2 vUv;
+        void main() {
+          vUv = uv;
+          gl_Position = vec4(position.xy, 0.0, 1.0);
+        }
+      `,
+      fragmentShader: `
+        uniform sampler2D tDiffuse;
+        uniform vec2 uTexSize;
+        uniform float uTime;
+        uniform int levels;
+        uniform vec3 c0;
+        uniform vec3 c1;
+        uniform vec3 c2;
+        uniform vec3 c3;
+        uniform vec3 c4;
+        uniform vec3 c5;
+        uniform float brightness;
+        uniform float contrast;
+        uniform float dither_amount;
+        uniform int dither_cell;
+        uniform float vignette;
+        uniform float edge_strength;
+        uniform float edge_threshold;
+        uniform int mode;
+        uniform float grain;
+        uniform float halation;
+        uniform float flicker;
+        uniform int photo_levels;
+        uniform float rain;
+        uniform vec3 warm_tint;
+        uniform float warm_gain;
+
+        varying vec2 vUv;
+
+        float bayer4(int idx) {
+          if (idx == 0) return 0.0;
+          if (idx == 1) return 8.0;
+          if (idx == 2) return 2.0;
+          if (idx == 3) return 10.0;
+          if (idx == 4) return 12.0;
+          if (idx == 5) return 4.0;
+          if (idx == 6) return 14.0;
+          if (idx == 7) return 6.0;
+          if (idx == 8) return 3.0;
+          if (idx == 9) return 11.0;
+          if (idx == 10) return 1.0;
+          if (idx == 11) return 9.0;
+          if (idx == 12) return 15.0;
+          if (idx == 13) return 7.0;
+          if (idx == 14) return 13.0;
+          return 5.0;
+        }
+
+        vec3 tone(int i) {
+          if (i <= 0) return c0;
+          if (i == 1) return c1;
+          if (i == 2) return c2;
+          if (i == 3) return c3;
+          if (i == 4) return c4;
+          return c5;
+        }
+
+        vec3 ramp(float v) {
+          float x = clamp(v, 0.0, 1.0) * float(levels - 1);
+          int i = int(floor(x));
+          return mix(tone(i), tone(min(i + 1, levels - 1)), x - float(i));
+        }
+
+        float hash21(vec2 p) {
+          return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+        }
+
+        float lumaAt(vec2 uv) {
+          return dot(texture2D(tDiffuse, uv).rgb, vec3(0.299, 0.587, 0.114));
+        }
+
+        float rainAt(vec2 uv, float t) {
+          float r = 0.0;
+          for (int layer = 0; layer < 2; layer++) {
+            float cols = layer == 0 ? 90.0 : 170.0;
+            float speed = layer == 0 ? 2.6 : 1.7;
+            vec2 q = uv;
+            q.x += q.y * 0.18;
+            float col = floor(q.x * cols);
+            float h = hash21(vec2(col, float(layer) * 7.0));
+            float y = fract(q.y * (layer == 0 ? 1.4 : 2.2) - t * speed - h * 9.0);
+            float len = layer == 0 ? 0.07 : 0.04;
+            float on = step(0.72, h) * smoothstep(0.0, 0.02, y) * (1.0 - smoothstep(len * 0.5, len, y));
+            float thin = 1.0 - smoothstep(0.0, 0.18, abs(fract(q.x * cols) - 0.5));
+            r += on * thin * (layer == 0 ? 0.45 : 0.25);
+          }
+          return r;
+        }
+
+        void main() {
+          vec2 px = 1.0 / uTexSize;
+          vec3 src = texture2D(tDiffuse, vUv).rgb;
+          float warm = clamp(((src.r - src.b) - 0.05) * 3.5, 0.0, 1.0) * warm_gain;
+          float l = lumaAt(vUv);
+          float edge = abs(l - lumaAt(vUv + vec2(px.x, 0.0)))
+            + abs(l - lumaAt(vUv - vec2(px.x, 0.0)))
+            + abs(l - lumaAt(vUv + vec2(0.0, px.y)))
+            + abs(l - lumaAt(vUv - vec2(0.0, px.y)));
+
+          float lum = l * brightness;
+          if (mode == 1) {
+            float bleed = 0.0;
+            for (int k = 0; k < 4; k++) {
+              vec2 o = vec2(k == 0 ? 3.0 : (k == 1 ? -3.0 : 0.0), k == 2 ? 3.0 : (k == 3 ? -3.0 : 0.0)) * px;
+              bleed += max(lumaAt(vUv + o) - 0.62, 0.0);
+            }
+            lum += bleed * 0.25 * halation;
+          }
+          if (rain > 0.0) {
+            lum += rainAt(vUv, uTime) * rain;
+          }
+          if (mode == 1 && flicker > 0.0) {
+            lum *= 1.0 + flicker * (0.6 + 0.4 * sin(uTime * 8.0 + hash21(vUv * 90.0) * 30.0));
+          }
+          lum = (lum - 0.5) * contrast + 0.5;
+          lum *= 1.0 - vignette * smoothstep(0.25, 0.85, length(vUv - 0.5) * 1.6);
+          lum *= 1.0 - edge_strength * smoothstep(edge_threshold, edge_threshold * 2.0, edge);
+          lum = clamp(lum, 0.0, 1.0);
+
+          ivec2 p = ivec2(floor(vUv * uTexSize)) / max(dither_cell, 1);
+          int bx = int(mod(float(p.x), 4.0));
+          int by = int(mod(float(p.y), 4.0));
+          float bVal = bayer4(bx + by * 4);
+
+          if (mode == 1) {
+            float g = (hash21(vec2(p) + floor(uTime * 12.0) * 17.0) - 0.5) * grain;
+            float t4 = (bVal + 0.5) / 16.0 - 0.5;
+            float q = float(photo_levels - 1);
+            float v = clamp(lum + g, 0.0, 1.0) * q + t4 * dither_amount;
+            gl_FragColor = vec4(ramp(floor(v + 0.5) / q) * mix(vec3(1.0), warm_tint, warm), 1.0);
+          } else {
+            float threshold = (bVal + 0.5) / 16.0;
+            threshold = mix(0.5, threshold, dither_amount);
+            float v = lum * float(levels - 1);
+            float lo = floor(v);
+            int idx = int(lo) + ((v - lo) > threshold ? 1 : 0);
+            idx = clamp(idx, 0, levels - 1);
+            gl_FragColor = vec4(tone(idx) * mix(vec3(1.0), warm_tint, warm), 1.0);
+          }
+        }
+      `,
+    });
+
+    this.quadMesh = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), mat);
+    this.postScene.add(this.quadMesh);
+  }
+
+  public resize(viewW: number, viewH: number, renderHeight: number): { w: number; h: number } {
+    const h = renderHeight;
+    const w = Math.max(16, Math.round((h * viewW) / Math.max(viewH, 1)));
+    this.target.setSize(w, h);
+    (this.uniforms.uTexSize.value as THREE.Vector2).set(w, h);
+    return { w, h };
+  }
+
+  public applySettings(settings: GameSettings, vignette: number, rain: number): void {
+    applyPaletteUniforms(this.uniforms, settings.palette);
+    this.uniforms.brightness.value = settings.brightness;
+    this.uniforms.dither_amount.value = settings.dither_amount;
+    this.uniforms.dither_cell.value = settings.dither_cell;
+    this.uniforms.contrast.value = settings.contrast;
+    this.uniforms.vignette.value = vignette;
+    this.uniforms.rain.value = rain;
+    this.uniforms.mode.value = settings.look_mode;
+    this.uniforms.edge_strength.value = settings.look_mode === 1 ? 0.1 : 0.8;
+  }
+
+  public render(renderer: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.Camera, timeSec: number): void {
+    this.uniforms.uTime.value = timeSec;
+    renderer.setRenderTarget(this.target);
+    renderer.clear();
+    renderer.render(scene, camera);
+    renderer.setRenderTarget(null);
+    renderer.render(this.postScene, this.postCamera);
+  }
+
+  public dispose(): void {
+    this.target.dispose();
+    this.quadMesh.geometry.dispose();
+    (this.quadMesh.material as THREE.Material).dispose();
+  }
+}
