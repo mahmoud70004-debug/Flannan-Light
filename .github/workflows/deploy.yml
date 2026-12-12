@@ -66,8 +66,9 @@ jobs:
       - name: Smoke test
         shell: bash
         run: |
-          "$HOME/godot/Godot_v${GODOT_VERSION}-stable_linux.x86_64" --headless --path game --script res://tests/smoke.gd 2>&1 | tee smoke.log
-          ! grep -E "SCRIPT ERROR|SHADER ERROR|^ERROR:|^FAIL " smoke.log
+          timeout 900 "$HOME/godot/Godot_v${GODOT_VERSION}-stable_linux.x86_64" --headless --path game --script res://tests/smoke.gd 2>&1 | tee smoke.log
+          # Same gate as test.yml: ignore Godot headless teardown leak warnings.
+          ! grep -E "SCRIPT ERROR|SHADER ERROR|^ERROR:|^FAIL " smoke.log | grep -vE "still in use at exit|were leaked at exit"
 
       - name: Export web build
         shell: bash
