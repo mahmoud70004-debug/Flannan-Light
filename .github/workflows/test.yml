@@ -64,7 +64,11 @@ jobs:
         shell: bash
         run: |
           timeout 900 "$HOME/godot/Godot_v${GODOT_VERSION}-stable_linux.x86_64" --headless --path game --script res://tests/smoke.gd 2>&1 | tee smoke.log
-          if grep -E "SCRIPT ERROR|SHADER ERROR|^ERROR:|^FAIL " smoke.log; then
+          # The headless --script run emits engine-teardown leak warnings at exit
+          # ("resources still in use at exit", "RID allocations ... were leaked at
+          # exit") from the autoloads and scene teardown. Those are not test
+          # failures, so filter them out while still catching every real error.
+          if grep -E "SCRIPT ERROR|SHADER ERROR|^ERROR:|^FAIL " smoke.log | grep -vE "still in use at exit|were leaked at exit"; then
             echo "smoke test reported problems"
             exit 1
           fi
