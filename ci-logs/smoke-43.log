@@ -1,0 +1,144 @@
+Godot Engine v4.7.2.stable.official.ed1daf0bf - https://godotengine.org
+
+PASS  palettes exist
+PASS  palette ASH has 2..6 tones
+PASS  palette SILVER has 2..6 tones
+PASS  palette COLD has 2..6 tones
+PASS  palette REFERENCE has 2..6 tones
+PASS  palette WARM has 2..6 tones
+PASS  palette 1-BIT has 2..6 tones
+PASS  dither shader loads
+PASS  res://scenes/title.tscn loads
+PASS  res://scenes/title.tscn runs two frames
+PASS  res://scenes/world.tscn loads
+SCRIPT ERROR: Invalid assignment of property or key 'horizontal_alignment' with value of type 'int' on a base object of type 'Button'.
+          at: Diary._ready (res://scripts/diary.gd:24)
+          GDScript backtrace (most recent call first):
+              [0] _ready (res://scripts/diary.gd:24)
+              [1] _setup_game (res://scripts/world.gd:260)
+              [2] _ready (res://scripts/world.gd:45)
+              [3] _run (res://tests/smoke.gd:39)
+PASS  res://scenes/world.tscn runs two frames
+PASS  time preset 'day' has every key []
+PASS  time preset 'dusk' has every key []
+PASS  time preset 'night' has every key []
+PASS  the walk has 8 points (dock end, stair foot, flights, landings)
+PASS  no flight steeper than 35 degrees (steepest 27.8)
+PASS  walking surface under walk point 0
+PASS  walking surface under walk point 1
+PASS  walking surface under walk point 2
+PASS  walking surface under walk point 3
+PASS  walking surface under walk point 4
+PASS  walking surface under walk point 5
+PASS  walking surface under walk point 6
+PASS  walking surface under walk point 7
+PASS  the spawn stands on the dock above the sea
+PASS  walked from the dock up the stair to the cliff-top (stalled near <null>)
+INFO  dock end to the top of the stair: 16 s
+PASS  walked back down to the end of the dock (stalled near <null>)
+INFO  top of the stair back to the dock end: 15 s
+PASS  pushed against the rails 28 times: never got off the walk (0 escapes)
+PASS  walking off the cliff-top never strands you (0 of 16 directions did)
+PASS  the end of the dock is closed: you cannot walk off into the sea
+PASS  entrance, oil-store and bedroom doors exist
+PASS  underground store and its door exist
+PASS  the spiral has a floor half way up
+PASS  the store floor is where the oil-store stair ends
+PASS  entrance_door starts closed
+PASS  entrance_door swings open
+PASS  entrance_door swings closed
+PASS  stair_door starts closed
+PASS  stair_door swings open
+PASS  stair_door swings closed
+PASS  bedroom_door starts closed
+PASS  bedroom_door swings open
+PASS  bedroom_door swings closed
+PASS  walked in through the entrance
+PASS  climbed the spiral to the lantern room (y=17.4, stalled near <null>)
+INFO  climbing the spiral stair: 23 s
+PASS  walked out through the lantern door onto the gallery
+PASS  the gallery railing holds all the way round (0 escapes)
+PASS  cannot fall off the spiral or into the hole round its top (0 falls)
+PASS  came back down the spiral to the ground floor (y=0.0, stalled near <null> at (-0.00878, 0.030527, 1.228457))
+INFO  coming down the spiral stair: 20 s
+PASS  went through the oil-store door and down into the store (y=-3.4, stalled near <null>)
+INFO  ground floor to the store: 5 s
+PASS  came back up from the store into the tower
+PASS  walked through the back door into the bedroom
+PASS  entrance has an interaction catch that follows the door's prompt
+PASS  old saved settings are replaced by the new defaults (360p, brightness 1.15)
+PASS  Settings autoload present
+PASS  settings file written
+ERROR: String formatting error: not enough arguments for format string.
+   at: validated_evaluate (core/variant/variant_op.h:770)
+   GDScript backtrace (most recent call first):
+       [0] _run (res://tests/smoke.gd:142)
+       [1] _tower_walks (res://tests/smoke.gd:451)
+       [2] _steer (res://tests/smoke.gd:271)
+PASS  every sound asset loads (%s)
+PASS  OldFilm autoload present
+PASS  the Film bus exists
+PASS  the Film bus has the low-pass (old-film muffle)
+PASS  the master bus has the old-film distortion
+PASS  the boat opening has 5 short lines (5)
+ERROR: String formatting error: not enough arguments for format string.
+   at: validated_evaluate (core/variant/variant_op.h:770)
+   GDScript backtrace (most recent call first):
+       [0] _run (res://tests/smoke.gd:160)
+       [1] _tower_walks (res://tests/smoke.gd:451)
+       [2] _steer (res://tests/smoke.gd:271)
+PASS  every boat-opening line has audio (%s)
+PASS  a confirm task completes on one interact
+PASS  a hold task completes while the interact button is held
+PASS  the day starts with its objectives
+ERROR: Error calling from signal 'completed' to callable: 'Node(day_manager.gd)::_on_task_done': Method expected 1 argument(s), but called with 0.
+   at: emit_signalp (core/object/object.cpp:1311)
+   GDScript backtrace (most recent call first):
+       [0] complete (res://scripts/task.gd:74)
+       [1] interact (res://scripts/task.gd:47)
+       [2] _run (res://tests/smoke.gd:206)
+FAIL  a finished task leaves the objectives
+ERROR: Error calling from signal 'completed' to callable: 'Node(day_manager.gd)::_on_task_done': Method expected 1 argument(s), but called with 0.
+   at: emit_signalp (core/object/object.cpp:1311)
+   GDScript backtrace (most recent call first):
+       [0] complete (res://scripts/task.gd:74)
+       [1] interact (res://scripts/task.gd:47)
+       [2] _run (res://tests/smoke.gd:208)
+FAIL  an empty routine sends the keeper to sleep
+PASS  the next day begins (day 2, morning)
+PASS  the cylinder tutorial carries the instructions
+PASS  the cylinder tutorial completes when the recording ends
+SCRIPT ERROR: Invalid assignment of property or key 'layers' with value of type 'int' on a base object of type 'Node3D (Gull)'.
+          at: Gull._ready (res://scripts/gull.gd:37)
+          GDScript backtrace (most recent call first):
+              [0] _ready (res://scripts/gull.gd:37)
+              [1] _run (res://tests/smoke.gd:231)
+PASS  a gull flies along its path
+SCRIPT ERROR: Invalid assignment of property or key 'horizontal_alignment' with value of type 'int' on a base object of type 'Button'.
+          at: Diary._ready (res://scripts/diary.gd:24)
+          GDScript backtrace (most recent call first):
+              [0] _ready (res://scripts/diary.gd:24)
+              [1] _run (res://tests/smoke.gd:241)
+PASS  the diary stores the day's entry
+SCRIPT ERROR: Invalid assignment of property or key 'text' with value of type 'String' on a base object of type 'Nil'.
+          at: Diary.open (res://scripts/diary.gd:72)
+          GDScript backtrace (most recent call first):
+              [0] open (res://scripts/diary.gd:72)
+              [1] _run (res://tests/smoke.gd:244)
+PASS  the diary opens on the latest entry
+SCRIPT ERROR: Invalid assignment of property or key 'visible' with value of type 'bool' on a base object of type 'Nil'.
+          at: Diary.close (res://scripts/diary.gd:78)
+          GDScript backtrace (most recent call first):
+              [0] close (res://scripts/diary.gd:78)
+              [1] _run (res://tests/smoke.gd:246)
+PASS  the diary closes
+WARNING: 2 RIDs of type "CanvasItem" were leaked.
+   at: _free_rids (servers/rendering/renderer_canvas_cull.cpp:2735)
+WARNING: 54 ObjectDB instances were leaked at exit (run with `--verbose` for details).
+   at: cleanup (core/object/object.cpp:2536)
+ERROR: 4 resources still in use at exit (run with --verbose for details).
+   at: clear (core/io/resource.cpp:822)
+ERROR: 2 RID allocations of type 'P11GodotBody3D' were leaked at exit.
+ERROR: 7 RID allocations of type 'PN13RendererDummy14TextureStorage12DummyTextureE' were leaked at exit.
+ERROR: 8 RID allocations of type 'PN18TextServerAdvanced22ShapedTextDataAdvancedE' were leaked at exit.
+ERROR: 1 RID allocations of type 'PN18TextServerAdvanced12FontAdvancedE' were leaked at exit.
