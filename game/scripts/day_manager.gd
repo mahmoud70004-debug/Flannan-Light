@@ -25,10 +25,7 @@ func set_objectives(tasks: Array) -> void:
 	objectives = tasks
 
 
-func _on_task_done() -> void:
-	var t := sender as Task
-	if t == null:
-		return
+func _on_task_done(t: Task) -> void:
 	objectives.erase(t)
 	if objectives.is_empty() and phase == "morning" and not _sleeping:
 		start_sleep()
