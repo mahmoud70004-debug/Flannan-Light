@@ -80,7 +80,8 @@ func _show_line() -> void:
 		_player_p.finished.connect(_on_line_done)
 		add_child(_player_p)
 	_player_p.stream = Audio.stream(line["audio"])
-	Audio.route(_player_p)	_player_p.volume_db = -2.0
+	Audio.route(_player_p)
+	_player_p.volume_db = -2.0
 	if Audio.muted:
 		_advance_soon()             # no playback (headless/tests): keep the lines moving on a timer
 	else:
