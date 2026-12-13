@@ -1,6 +1,14 @@
 import React, { useState } from 'react';
 import { paletteColors, paletteCount, paletteName } from '../game/palettes';
 import { DEFAULT_SETTINGS, RENDER_HEIGHTS, type GameSettings, type TouchMode } from '../game/settings';
+import {
+  IconChevronLeft,
+  IconChevronRight,
+  IconClose,
+  IconEye,
+  IconRotate,
+  IconSettings,
+} from './Icons';
 
 interface SettingsModalProps {
   settings: GameSettings;
@@ -32,43 +40,49 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4"
+      className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-3 sm:p-4"
       onClick={onClose}
     >
       <div
-        className="w-full max-w-[520px] max-h-[90vh] overflow-y-auto bg-[#111213] border border-white/15 p-5 sm:p-6 flex flex-col gap-5 text-[#f4f4f2]"
+        className="w-full max-w-[500px] max-h-[92%] overflow-y-auto bg-[#0c0e12] border border-white/25 p-4 sm:p-6 flex flex-col gap-4 sm:gap-5 text-[#dce4ec]"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-center justify-between gap-4 border-b border-white/10 pb-3">
-          <h2 className="font-display text-[28px] leading-none tracking-wide">Settings</h2>
+        <div className="flex items-center justify-between gap-4 border-b border-white/15 pb-3">
+          <div className="flex items-center gap-2.5">
+            <IconSettings className="w-4 h-4 text-white/75" />
+            <h2 className="font-old-english text-[24px] sm:text-[26px] leading-none tracking-wide text-white">Settings</h2>
+          </div>
           <button
             type="button"
             onClick={onClose}
-            className="min-h-[42px] px-4 border border-white/20 bg-white/5 hover:bg-white/15 text-[13px] tracking-wider whitespace-nowrap shrink-0 cursor-pointer"
+            className="min-h-[38px] px-3 border border-white/25 bg-black/50 hover:bg-white/10 text-[12px] font-mono-tabular tracking-wider inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
           >
-            Close
+            <IconClose className="w-3.5 h-3.5" />
+            <span>Close</span>
           </button>
         </div>
 
         {/* Segmented tab bar */}
-        <div className="grid grid-cols-2 gap-1 p-1 bg-black/60 border border-white/10">
+        <div className="grid grid-cols-2 gap-1 p-1 bg-black/60 border border-white/15">
           <button
             type="button"
             onClick={() => setTab('visual')}
-            className={`min-h-[40px] text-[13px] tracking-wide whitespace-nowrap transition-colors cursor-pointer ${
-              tab === 'visual' ? 'bg-white text-black font-medium' : 'text-white/70 hover:text-white'
+            className={`min-h-[38px] text-[12px] font-mono-tabular tracking-wide inline-flex items-center justify-center gap-2 whitespace-nowrap transition-colors cursor-pointer ${
+              tab === 'visual' ? 'bg-white/15 border border-white/40 text-white font-medium' : 'text-white/65 hover:text-white'
             }`}
           >
-            Visual Look
+            <IconEye className="w-3.5 h-3.5" />
+            <span>Visual Look</span>
           </button>
           <button
             type="button"
             onClick={() => setTab('controls')}
-            className={`min-h-[40px] text-[13px] tracking-wide whitespace-nowrap transition-colors cursor-pointer ${
-              tab === 'controls' ? 'bg-white text-black font-medium' : 'text-white/70 hover:text-white'
+            className={`min-h-[38px] text-[12px] font-mono-tabular tracking-wide inline-flex items-center justify-center gap-2 whitespace-nowrap transition-colors cursor-pointer ${
+              tab === 'controls' ? 'bg-white/15 border border-white/40 text-white font-medium' : 'text-white/65 hover:text-white'
             }`}
           >
-            Controls &amp; Audio
+            <IconSettings className="w-3.5 h-3.5" />
+            <span>Controls &amp; Audio</span>
           </button>
         </div>
 
@@ -84,10 +98,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 <button
                   type="button"
                   onClick={() => stepPalette(-1)}
-                  className="w-[46px] min-h-[44px] bg-white/5 hover:bg-white/15 border border-white/15 text-[18px] cursor-pointer shrink-0"
+                  className="w-[46px] min-h-[44px] bg-white/5 hover:bg-white/15 border border-white/15 flex items-center justify-center cursor-pointer shrink-0"
                   aria-label="Previous palette"
                 >
-                  &lt;
+                  <IconChevronLeft className="w-4 h-4" />
                 </button>
                 <div className="flex-1 flex h-[44px] border border-white/15 overflow-hidden">
                   {swatches.map((hex, idx) => (
@@ -97,10 +111,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 <button
                   type="button"
                   onClick={() => stepPalette(1)}
-                  className="w-[46px] min-h-[44px] bg-white/5 hover:bg-white/15 border border-white/15 text-[18px] cursor-pointer shrink-0"
+                  className="w-[46px] min-h-[44px] bg-white/5 hover:bg-white/15 border border-white/15 flex items-center justify-center cursor-pointer shrink-0"
                   aria-label="Next palette"
                 >
-                  &gt;
+                  <IconChevronRight className="w-4 h-4" />
                 </button>
               </div>
             </div>
@@ -282,9 +296,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <button
               type="button"
               onClick={() => onUpdateSettings({ ...DEFAULT_SETTINGS })}
-              className="min-h-[42px] px-4 border border-white/15 bg-white/5 hover:bg-white/10 text-[13px] text-white/75 hover:text-white cursor-pointer self-start"
+              className="min-h-[42px] px-4 border border-white/15 bg-white/5 hover:bg-white/10 text-[13px] text-white/80 hover:text-white inline-flex items-center gap-2 cursor-pointer self-start"
             >
-              Reset Defaults
+              <IconRotate className="w-3.5 h-3.5" />
+              <span>Reset Defaults</span>
             </button>
           </div>
         )}

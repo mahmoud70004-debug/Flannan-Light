@@ -15,21 +15,39 @@ export function texHash(a: number, b: number): number {
 }
 
 function vnoise(x: number, y: number, cell: number, size: number, seed: number): number {
-  const n = Math.floor(size / cell);
+  const n = Math.max(1, Math.floor(size / cell));
   const gx = Math.floor(x / cell);
   const gy = Math.floor(y / cell);
-  let fx = (x % cell) / cell;
-  let fy = (y % cell) / cell;
+  let fx = (x - gx * cell) / cell;
+  let fy = (y - gy * cell) / cell;
   fx = fx * fx * (3.0 - 2.0 * fx);
   fy = fy * fy * (3.0 - 2.0 * fy);
-  const a = texHash((gx % n) + seed * 131, (gy % n) + seed * 71);
-  const b = texHash(((gx + 1) % n) + seed * 131, (gy % n) + seed * 71);
-  const c = texHash((gx % n) + seed * 131, ((gy + 1) % n) + seed * 71);
-  const d = texHash(((gx + 1) % n) + seed * 131, ((gy + 1) % n) + seed * 71);
+  const wx0 = ((gx % n) + n) % n;
+  const wx1 = (wx0 + 1) % n;
+  const wy0 = ((gy % n) + n) % n;
+  const wy1 = (wy0 + 1) % n;
+  const a = texHash(wx0 + seed * 131, wy0 + seed * 71);
+  const b = texHash(wx1 + seed * 131, wy0 + seed * 71);
+  const c = texHash(wx0 + seed * 131, wy1 + seed * 71);
+  const d = texHash(wx1 + seed * 131, wy1 + seed * 71);
   return lerp(lerp(a, b, fx), lerp(c, d, fx), fy);
 }
 
-interface TexEntry {
+function fbm2(x: number, y: number, size: number, baseCell: number, octaves: number, seed: number): number {
+  let sum = 0;
+  let amp = 0.5;
+  let norm = 0;
+  let cell = baseCell;
+  for (let i = 0; i < octaves; i++) {
+    sum += amp * vnoise(x, y, Math.max(2, cell), size, seed + i * 19);
+    norm += amp;
+    amp *= 0.5;
+    cell = Math.floor(cell * 0.5);
+  }
+  return sum / Math.max(norm, 1e-5);
+}
+
+export interface TexEntry {
   data: Float32Array;
   size: number;
   texture: THREE.DataTexture;
@@ -38,7 +56,12 @@ interface TexEntry {
 const texCache = new Map<string, TexEntry>();
 const normCache = new Map<string, THREE.DataTexture>();
 
-function makeTex(size: number, key: string, fn: (x: number, y: number) => number): TexEntry {
+function makeTex(
+  size: number,
+  key: string,
+  fn: (x: number, y: number) => number,
+  smoothFilter = true,
+): TexEntry {
   const cached = texCache.get(key);
   if (cached) return cached;
   const data = new Float32Array(size * size);
@@ -58,9 +81,10 @@ function makeTex(size: number, key: string, fn: (x: number, y: number) => number
   const tex = new THREE.DataTexture(rgba, size, size, THREE.RGBAFormat);
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
-  tex.magFilter = THREE.NearestFilter;
+  tex.magFilter = smoothFilter ? THREE.LinearFilter : THREE.NearestFilter;
   tex.minFilter = THREE.LinearMipmapLinearFilter;
   tex.generateMipmaps = true;
+  tex.anisotropy = 4;
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.needsUpdate = true;
   const entry = { data, size, texture: tex };
@@ -80,10 +104,19 @@ function makeNormalMap(entry: TexEntry, key: string, strength: number): THREE.Da
       const xp = (x + 1) % size;
       const ym = (y - 1 + size) % size;
       const yp = (y + 1) % size;
-      const dx = (data[y * size + xp] - data[y * size + xm]) * strength;
-      const dy = (data[yp * size + x] - data[ym * size + x]) * strength;
-      const nx = -dx;
-      const ny = -dy;
+      // 3x3 Sobel gradient for smooth high-relief surface normals
+      const tl = data[ym * size + xm];
+      const t = data[ym * size + x];
+      const tr = data[ym * size + xp];
+      const l = data[y * size + xm];
+      const r = data[y * size + xp];
+      const bl = data[yp * size + xm];
+      const b = data[yp * size + x];
+      const br = data[yp * size + xp];
+      const gx = (tr + 2 * r + br - (tl + 2 * l + bl)) * 0.25 * strength;
+      const gy = (bl + 2 * b + br - (tl + 2 * t + tr)) * 0.25 * strength;
+      const nx = -gx;
+      const ny = -gy;
       const nz = 1.0;
       const len = Math.hypot(nx, ny, nz) || 1;
       const idx = (y * size + x) * 4;
@@ -99,79 +132,341 @@ function makeNormalMap(entry: TexEntry, key: string, strength: number): THREE.Da
   tex.magFilter = THREE.LinearFilter;
   tex.minFilter = THREE.LinearMipmapLinearFilter;
   tex.generateMipmaps = true;
+  tex.anisotropy = 4;
   tex.needsUpdate = true;
   normCache.set(nk, tex);
   return tex;
 }
 
 export const Tex = {
+  // Coursed dressed ashlar granite blocks with beveled mortar seams & salt/rain weathering
   masonry(): TexEntry {
-    return makeTex(128, 'masonry', (x, y) => {
-      const row = Math.floor(y / 16);
-      const off = (row % 2) * 16;
-      const bx = (x + off) % 32;
-      const streak = (vnoise(x, 0, 8, 128, 5) - 0.5) * 0.16 + (vnoise(x, y, 32, 128, 9) - 0.5) * 0.1;
-      if (y % 16 === 0 || bx === 0) return 0.42 + streak * 0.5;
-      const block = 0.8 + (texHash(row, Math.floor((x + off) / 32)) - 0.5) * 0.12;
-      const edge = y % 16 === 1 || bx === 1 ? -0.07 : 0.0;
-      return block + edge + streak + (vnoise(x, y, 4, 128, 3) - 0.5) * 0.08 + (texHash(x, y) - 0.5) * 0.04;
+    const S = 256;
+    return makeTex(S, 'masonry_v2', (x, y) => {
+      const rowH = 32;
+      const colW = 64;
+      const row = Math.floor(y / rowH);
+      const off = (row % 2) * 32;
+      const rx = (x + off) % colW;
+      const ry = y % rowH;
+      const col = Math.floor(((x + off) % S) / colW);
+
+      const jitter = (vnoise(x, y, 8, S, 3) - 0.5) * 1.4;
+      const dEdge = Math.min(ry, rowH - ry, rx, colW - rx) + jitter * 0.45;
+
+      const rainStreak = (vnoise(x, y * 0.25, 16, S, 5) - 0.5) * 0.16;
+      const blockTone = (texHash(row * 17, col * 31) - 0.5) * 0.14;
+      const chisel = (fbm2(x, y, S, 32, 4, 11) - 0.5) * 0.18;
+      const grain = (texHash(x, y) - 0.5) * 0.035;
+
+      if (dEdge < 1.6) {
+        return 0.28 + chisel * 0.35 + rainStreak * 0.4;
+      }
+      const bevel = dEdge < 4.5 ? lerp(-0.12, 0.04, (dEdge - 1.6) / 2.9) : 0.0;
+      const lichen = vnoise(x, y, 32, S, 29) > 0.72 ? -0.07 : 0.0;
+      return 0.78 + blockTone + chisel + bevel + rainStreak + lichen + grain;
     });
   },
-  rock(): TexEntry {
-    return makeTex(128, 'rock', (x, y) => {
-      let v = 0.48 + (vnoise(x, y, 32, 128, 1) - 0.5) * 0.4 + (vnoise(x, y, 16, 128, 2) - 0.5) * 0.22;
-      v += (vnoise(x, y, 4, 128, 4) - 0.5) * 0.14 + (texHash(x, y) - 0.5) * 0.06;
-      const crack = Math.abs(vnoise(x, y, 16, 128, 7) - 0.5) + (texHash(x, y) - 0.5) * 0.02;
-      if (crack < 0.012) v -= 0.22;
-      return v;
-    });
-  },
-  flagstone(): TexEntry {
-    return makeTex(128, 'flagstone', (x, y) => {
-      const row = Math.floor(y / 32);
-      const off = (row % 2) * 21;
-      const bx = (x + off) % 64;
-      if (y % 32 === 0 || bx === 0) return 0.16;
-      const slab = 0.5 + (texHash(row, Math.floor(((x + off) % 128) / 64)) - 0.5) * 0.18;
-      return slab + (vnoise(x, y, 8, 128, 6) - 0.5) * 0.14 + (texHash(x, y) - 0.5) * 0.05;
-    });
-  },
+
+  // Deep coastal stone/brick courses with pitted mortar & weathered stone relief
   bricks(): TexEntry {
-    return makeTex(64, 'bricks', (x, y) => {
-      const row = Math.floor(y / 8);
-      const off = (row % 2) * 8;
-      const bx = (x + off) % 16;
-      if (y % 8 === 0 || bx === 0) return 0.2;
-      const base = 0.38 + texHash(row, Math.floor((x + off) / 16)) * 0.16;
-      return base + (texHash(x, y) - 0.5) * 0.02;
+    const S = 256;
+    return makeTex(S, 'bricks_v2', (x, y) => {
+      const rowH = 24;
+      const colW = 48;
+      const row = Math.floor(y / rowH);
+      const off = (row % 2) * 24;
+      const rx = (x + off) % colW;
+      const ry = y % rowH;
+      const col = Math.floor(((x + off) % S) / colW);
+
+      const edgeJitter = (vnoise(x, y, 6, S, 17) - 0.5) * 1.2;
+      const dEdge = Math.min(ry, rowH - ry, rx, colW - rx) + edgeJitter * 0.4;
+
+      const stoneNoise = (fbm2(x, y, S, 16, 4, 23) - 0.5) * 0.22;
+      const dampRun = (vnoise(x, y * 0.35, 24, S, 37) - 0.5) * 0.14;
+      const blockVar = (texHash(row * 29, col * 43) - 0.5) * 0.18;
+      const pits = texHash(Math.floor(x / 2), Math.floor(y / 2)) > 0.94 ? -0.08 : 0.0;
+
+      if (dEdge < 1.5) {
+        return 0.18 + stoneNoise * 0.3;
+      }
+      const bevel = dEdge < 3.8 ? lerp(-0.1, 0.03, (dEdge - 1.5) / 2.3) : 0.0;
+      return 0.48 + blockVar + stoneNoise + bevel + dampRun + pits;
     });
   },
+
+  // Split North Atlantic slate flagstones with chipped joints & diagonal cleavage grain
+  flagstone(): TexEntry {
+    const S = 256;
+    return makeTex(S, 'flagstone_v2', (x, y) => {
+      const rowH = 42;
+      const row = Math.floor(y / rowH);
+      const colW = row % 3 === 0 ? 85 : 64;
+      const off = (row * 29) % colW;
+      const rx = (x + off) % colW;
+      const ry = y % rowH;
+      const col = Math.floor(((x + off) % S) / colW);
+
+      const roughEdge = (vnoise(x, y, 8, S, 41) - 0.5) * 1.6;
+      const dEdge = Math.min(ry, rowH - ry, rx, colW - rx) + roughEdge * 0.5;
+
+      const slabVar = (texHash(row * 13, col * 53) - 0.5) * 0.2;
+      const slateCleavage = Math.sin((x * 0.22 + y * 0.38) * 0.4 + vnoise(x, y, 24, S, 47) * 5.0) * 0.06;
+      const detail = (fbm2(x, y, S, 24, 4, 53) - 0.5) * 0.18;
+
+      if (dEdge < 1.9) {
+        return 0.13 + detail * 0.25;
+      }
+      const chamfer = dEdge < 4.8 ? lerp(-0.11, 0.03, (dEdge - 1.9) / 2.9) : 0.0;
+      return 0.52 + slabVar + slateCleavage + detail + chamfer;
+    });
+  },
+
+  // Seasoned wide timber planks with cathedral wood grain, knots, bevel seams & iron nails
   planks(): TexEntry {
-    return makeTex(64, 'planks', (x, y) => {
-      const plank = Math.floor(x / 16);
-      if (x % 16 === 0) return 0.08;
-      const base = 0.42 + texHash(plank, 7) * 0.16;
-      const grain = Math.sin(y * 0.55 + plank * 2.3 + texHash(x, Math.floor(y / 8)) * 3.0) * 0.05;
-      return base + grain * 0.7 + (texHash(x, y) - 0.5) * 0.02;
+    const S = 256;
+    return makeTex(S, 'planks_v2', (x, y) => {
+      const plankW = 32;
+      const plank = Math.floor(x / plankW);
+      const px = x % plankW;
+      const buttY = (y + (plank % 2) * 128) % S;
+
+      // Cross butt-joint every 256px staggered
+      const seamDist = Math.min(px, plankW - px, buttY, S - buttY);
+      if (seamDist < 1.2) return 0.08;
+
+      const plankShade = (texHash(plank, 7) - 0.5) * 0.18;
+      const warp = vnoise(x, y, 32, S, 61) * 8.0 + vnoise(x, y, 16, S, 67) * 3.0;
+      const ringCoord = Math.abs(px - plankW * 0.5) * 0.42 + warp;
+      const rings = Math.sin(ringCoord * 0.85 + plank * 3.1) * 0.075;
+      const fiber = Math.sin(x * 1.4 + warp * 0.6) * 0.03 + (vnoise(x * 2, y * 0.25, 8, S, 71) - 0.5) * 0.08;
+
+      // Subtle knot per plank
+      const ky = Math.floor(texHash(plank, 99) * 180 + 36);
+      const kx = Math.floor(texHash(plank, 45) * 14 + 9);
+      const kDist = Math.hypot((px - kx) * 1.7, (y - ky) * 0.55);
+      const knot = kDist < 9 ? -0.14 * (1.0 - kDist / 9) : 0.0;
+
+      // Paired iron nail heads near butt seam
+      const ny = buttY < 16 ? buttY : S - buttY;
+      const nailSpot = ny > 5 && ny < 9 && (Math.abs(px - 7) < 2.1 || Math.abs(px - (plankW - 7)) < 2.1);
+      const nail = nailSpot ? -0.22 : 0.0;
+
+      const bevel = seamDist < 3.0 ? lerp(-0.09, 0.01, (seamDist - 1.2) / 1.8) : 0.0;
+      return 0.47 + plankShade + rings + fiber + knot + nail + bevel;
     });
   },
-  burlap(): TexEntry {
-    return makeTex(32, 'burlap', (x, y) => {
-      let weave = (x + y) % 2 === 0 ? 0.07 : -0.04;
-      if (x % 8 === 0 || y % 8 === 0) weave -= 0.1;
-      return 0.55 + weave * 0.8 + (texHash(x, y) - 0.5) * 0.05;
-    });
-  },
-  rough(): TexEntry {
-    return makeTex(32, 'rough', (x, y) => {
-      return 0.34 + (texHash(x, y) - 0.5) * 0.03 + (texHash(Math.floor(x / 4), Math.floor(y / 4)) - 0.5) * 0.07;
-    });
-  },
+
+  // Aged hand-troweled limewash plaster with damp patches & hairline fractures
   plaster(): TexEntry {
-    return makeTex(32, 'plaster', (x, y) => {
-      return 0.8 + (texHash(Math.floor(x / 8), Math.floor(y / 8)) - 0.5) * 0.1 + (texHash(x, y) - 0.5) * 0.02;
+    const S = 256;
+    return makeTex(S, 'plaster_v2', (x, y) => {
+      const trowel = (fbm2(x, y, S, 48, 4, 83) - 0.5) * 0.18;
+      const micro = (vnoise(x, y, 6, S, 89) - 0.5) * 0.06;
+      const crackField = Math.abs(fbm2(x + vnoise(x, y, 16, S, 91) * 12, y, S, 24, 3, 97) - 0.5);
+      const crack = crackField < 0.024 ? -(0.024 - crackField) * 7.5 : 0.0;
+      const peel = vnoise(x, y, 24, S, 101) > 0.78 ? -0.09 : 0.0;
+      return 0.78 + trowel + micro + crack + peel;
     });
   },
+
+  // Coarse woven jute/hemp burlap with visible warp & weft ridges
+  burlap(): TexEntry {
+    const S = 128;
+    return makeTex(S, 'burlap_v2', (x, y) => {
+      const pitch = 4;
+      const tx = (x % pitch) / pitch;
+      const ty = (y % pitch) / pitch;
+      const cellX = Math.floor(x / pitch);
+      const cellY = Math.floor(y / pitch);
+      const alt = (cellX + cellY) % 2 === 0;
+      const warp = Math.sin(tx * Math.PI);
+      const weft = Math.sin(ty * Math.PI);
+      const thread = alt ? warp * 0.8 + weft * 0.25 : weft * 0.8 + warp * 0.25;
+      const slub = (vnoise(x, y, 16, S, 107) - 0.5) * 0.14;
+      const seam = x % 64 < 2 || y % 64 < 2 ? -0.14 : 0.0;
+      return 0.44 + thread * 0.24 + slub + seam;
+    });
+  },
+
+  // Forged cast iron with hammered scale, brushed wear & riveted plate seam
+  rough(): TexEntry {
+    const S = 256;
+    return makeTex(S, 'rough_v2', (x, y) => {
+      const hammer = (fbm2(x, y, S, 24, 4, 113) - 0.5) * 0.16;
+      const brush = (vnoise(x * 0.5, y * 2.0, 12, S, 127) - 0.5) * 0.07;
+      const pit = texHash(Math.floor(x / 2), Math.floor(y / 2)) > 0.95 ? -0.09 : 0.0;
+      const seam = x % 128 < 2 || y % 128 < 2 ? -0.08 : 0.0;
+      return 0.36 + hammer + brush + pit + seam;
+    });
+  },
+
+  // Stratified North Atlantic basalt rock with angular fractures & water seepage
+  rock(): TexEntry {
+    const S = 256;
+    return makeTex(S, 'rock_v3', (x, y) => {
+      const warp = vnoise(x, y, 32, S, 13) * 24.0 + vnoise(x, y, 16, S, 15) * 9.0;
+      const strata = Math.sin(((y + warp) / S) * Math.PI * 12.0) * 0.11;
+      const broad = (fbm2(x, y, S, 64, 4, 1) - 0.5) * 0.34;
+      const seep = (vnoise(x, y * 0.2, 12, S, 19) - 0.5) * 0.14;
+      const ridge1 = Math.abs(vnoise(x, y, 16, S, 11) - 0.5);
+      const ridge2 = Math.abs(vnoise(x * 1.4, y, 8, S, 27) - 0.5);
+      const fissure = ridge1 < 0.04 ? -(0.04 - ridge1) * 4.5 : 0.0;
+      const microCrack = ridge2 < 0.028 ? -(0.028 - ridge2) * 3.0 : 0.0;
+      return 0.47 + strata + broad + seep + fissure + microCrack;
+    });
+  },
+
+  // Storm-swept Hebridean island turf with heather clumps, grass tufts & scree pebbles
+  islandTurf(): TexEntry {
+    const S = 256;
+    return makeTex(S, 'island_turf_v2', (x, y) => {
+      const n1 = (fbm2(x, y, S, 48, 4, 21) - 0.5) * 0.3;
+      const windBlades = Math.sin(x * 0.45 + y * 0.22 + vnoise(x, y, 16, S, 25) * 4.0) * 0.055;
+      const heather = vnoise(x, y, 12, S, 29) > 0.65 ? -0.1 : 0.04;
+      const pebble = texHash(Math.floor(x / 2), Math.floor(y / 2)) > 0.95 ? 0.11 : 0.0;
+      return 0.46 + n1 + windBlades + heather + pebble;
+    });
+  },
+
+  islandMaterial(): THREE.MeshStandardMaterial {
+    const cliffEntry = Tex.rock();
+    const turfEntry = Tex.islandTurf();
+    const cliffNorm = makeNormalMap(cliffEntry, 'rock_v3', 2.4);
+    const turfNorm = makeNormalMap(turfEntry, 'island_turf_v2', 1.35);
+
+    const mat = new THREE.MeshStandardMaterial({
+      color: new THREE.Color(0.95, 0.96, 0.98),
+      map: cliffEntry.texture,
+      normalMap: cliffNorm,
+      normalScale: new THREE.Vector2(1.05, 1.05),
+      roughness: 0.92,
+      metalness: 0.0,
+      shadowSide: THREE.DoubleSide,
+      vertexColors: true,
+    });
+
+    mat.customProgramCacheKey = () => 'island_coastal_terrain_v2';
+    mat.onBeforeCompile = (shader) => {
+      shader.uniforms.uTurfMap = { value: turfEntry.texture };
+      shader.uniforms.uTurfNormalMap = { value: turfNorm };
+
+      shader.vertexShader = shader.vertexShader
+        .replace(
+          '#include <common>',
+          `#include <common>
+          varying vec3 vTerrainWPos;
+          varying vec3 vTerrainWNorm;`,
+        )
+        .replace(
+          '#include <worldpos_vertex>',
+          `#include <worldpos_vertex>
+          vec4 terWp = modelMatrix * vec4(transformed, 1.0);
+          vTerrainWPos = terWp.xyz;
+          vec3 terWnRaw = mat3(modelMatrix) * objectNormal;
+          vTerrainWNorm = length(terWnRaw) > 0.0001 ? normalize(terWnRaw) : vec3(0.0, 1.0, 0.0);`,
+        );
+
+      shader.fragmentShader = shader.fragmentShader
+        .replace(
+          '#include <common>',
+          `#include <common>
+          uniform sampler2D uTurfMap;
+          uniform sampler2D uTurfNormalMap;
+          varying vec3 vTerrainWPos;
+          varying vec3 vTerrainWNorm;
+
+          vec3 tWeights(vec3 wn) {
+            vec3 an = pow(abs(wn), vec3(4.0));
+            return an / max(an.x + an.y + an.z, 0.0001);
+          }
+          float tHash(vec2 p) {
+            return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+          }
+          float tNoise(vec2 p) {
+            vec2 i = floor(p);
+            vec2 f = fract(p);
+            f = f * f * (3.0 - 2.0 * f);
+            return mix(
+              mix(tHash(i), tHash(i + vec2(1.0, 0.0)), f.x),
+              mix(tHash(i + vec2(0.0, 1.0)), tHash(i + vec2(1.0, 1.0)), f.x),
+              f.y
+            );
+          }
+          float triScalar(sampler2D tex, vec3 wp, vec3 wn, float s) {
+            vec3 an = tWeights(wn);
+            float tx = texture2D(tex, wp.zy * s).r;
+            float ty = texture2D(tex, wp.xz * s).r;
+            float tz = texture2D(tex, wp.xy * s).r;
+            return tx * an.x + ty * an.y + tz * an.z;
+          }
+          vec3 triNormalSample(sampler2D ntex, vec3 wp, vec3 wn, float s, vec2 nScale) {
+            vec3 nrm = length(wn) > 0.0001 ? normalize(wn) : vec3(0.0, 1.0, 0.0);
+            vec3 an = tWeights(nrm);
+            vec3 tX = texture2D(ntex, wp.zy * s).xyz * 2.0 - 1.0;
+            vec3 tY = texture2D(ntex, wp.xz * s).xyz * 2.0 - 1.0;
+            vec3 tZ = texture2D(ntex, wp.xy * s).xyz * 2.0 - 1.0;
+            tX.xy *= nScale;
+            tY.xy *= nScale;
+            tZ.xy *= nScale;
+            vec3 res = nrm + vec3(0.0, tX.y, tX.x) * an.x + vec3(tY.x, 0.0, tY.y) * an.y + vec3(tZ.x, tZ.y, 0.0) * an.z;
+            return length(res) > 0.0001 ? normalize(res) : nrm;
+          }`,
+        )
+        .replace(
+          '#include <map_fragment>',
+          `#ifdef USE_MAP
+            float macroA = tNoise(vTerrainWPos.xz * 0.085);
+            float macroB = tNoise(vTerrainWPos.xz * 0.27 + vec2(5.3, 1.9));
+            float macro = macroA * 0.6 + macroB * 0.4;
+
+            float slopeMask = smoothstep(0.52, 0.78, vTerrainWNorm.y) * smoothstep(2.1, 5.0, vTerrainWPos.y);
+            // Rich peaty scree band along the transition between turf and bare basalt
+            float screeBand = smoothstep(0.32, 0.56, slopeMask) * (1.0 - smoothstep(0.56, 0.85, slopeMask));
+
+            float strata = sin(vTerrainWPos.y * 2.3 + macroA * 2.6) * 0.08;
+            float cliffFine = triScalar(map, vTerrainWPos, vTerrainWNorm, 0.25);
+            float cliffCoarse = triScalar(map, vTerrainWPos + vec3(4.1, 1.7, 2.9), vTerrainWNorm, 0.08);
+            float cliffVal = clamp((cliffFine * 0.62 + cliffCoarse * 0.38) + strata, 0.14, 1.15);
+
+            float turfFine = triScalar(uTurfMap, vTerrainWPos, vTerrainWNorm, 0.32);
+            float turfCoarse = triScalar(uTurfMap, vTerrainWPos + vec3(9.4, 0.0, 3.2), vTerrainWNorm, 0.09);
+            float turfVal = turfFine * 0.58 + turfCoarse * 0.42;
+
+            float albedoVal = mix(cliffVal * 0.86, turfVal * 1.14, slopeMask);
+            albedoVal = mix(albedoVal, albedoVal * 0.72, screeBand * 0.55);
+            albedoVal *= 0.78 + macro * 0.44;
+
+            // Dark glistening tidal splash & salt-spray belt near the sea
+            float wetZone = 1.0 - smoothstep(0.25, 4.1, vTerrainWPos.y + macroB * 0.8);
+            albedoVal *= mix(1.0, 0.44, wetZone);
+            diffuseColor.rgb *= vec3(albedoVal);
+          #endif`,
+        )
+        .replace(
+          '#include <roughnessmap_fragment>',
+          `float roughnessFactor = roughness;
+          float wetSpray = 1.0 - smoothstep(0.2, 3.9, vTerrainWPos.y);
+          roughnessFactor = mix(roughnessFactor, 0.26, wetSpray);`,
+        )
+        .replace(
+          '#include <normal_fragment_maps>',
+          `#ifdef USE_NORMALMAP_TANGENTSPACE
+            float slopeN = smoothstep(0.52, 0.78, vTerrainWNorm.y) * smoothstep(2.1, 5.0, vTerrainWPos.y);
+            vec3 nCliff = triNormalSample(normalMap, vTerrainWPos, vTerrainWNorm, 0.25, normalScale);
+            vec3 nTurf = triNormalSample(uTurfNormalMap, vTerrainWPos, vTerrainWNorm, 0.32, normalScale * 0.78);
+            vec3 worldN = normalize(mix(nCliff, nTurf, slopeN));
+            #ifdef DOUBLE_SIDED
+              worldN *= faceDirection;
+            #endif
+            normal = normalize((viewMatrix * vec4(worldN, 0.0)).xyz);
+          #endif`,
+        );
+    };
+    return mat;
+  },
+
   material(
     entry: TexEntry,
     key: string,
@@ -179,24 +474,26 @@ export const Tex = {
     tint = 1.0,
     normalStrength = 0.0,
     vertexColors = false,
+    indirectScale = 1.0,
   ): THREE.MeshStandardMaterial {
     const mat = new THREE.MeshStandardMaterial({
       color: new THREE.Color(tint, tint, tint),
       map: entry.texture,
-      roughness: 0.95,
+      roughness: 0.94,
       metalness: 0.0,
+      shadowSide: THREE.DoubleSide,
       vertexColors,
     });
     if (normalStrength > 0) {
       mat.normalMap = makeNormalMap(entry, key, normalStrength);
-      mat.normalScale = new THREE.Vector2(0.85, 0.85);
+      mat.normalScale = new THREE.Vector2(1.05, 1.05);
     }
-    // World-space triplanar UV projection & Whiteout normal blending so any mesh shares consistent texel density
     const invTile = 1.0 / tileM;
     const hasNorm = normalStrength > 0 ? 1 : 0;
-    mat.customProgramCacheKey = () => `triplanar_v3_${invTile.toFixed(4)}_${hasNorm}`;
+    mat.customProgramCacheKey = () => `triplanar_v5_${invTile.toFixed(4)}_${hasNorm}_${indirectScale.toFixed(2)}`;
     mat.onBeforeCompile = (shader) => {
       shader.uniforms.uTriScale = { value: invTile };
+      shader.uniforms.uIndirectScale = { value: indirectScale };
       shader.vertexShader = shader.vertexShader
         .replace(
           '#include <common>',
@@ -217,11 +514,34 @@ export const Tex = {
           '#include <common>',
           `#include <common>
           uniform float uTriScale;
+          uniform float uIndirectScale;
           varying vec3 vTriWorldPos;
           varying vec3 vTriWorldNorm;
           vec3 triWeights(vec3 wn) {
             vec3 an = pow(abs(wn), vec3(4.0));
             return an / max(an.x + an.y + an.z, 0.0001);
+          }
+          float mHash(vec2 p) {
+            return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+          }
+          float mNoise(vec2 p) {
+            vec2 i = floor(p);
+            vec2 f = fract(p);
+            f = f * f * (3.0 - 2.0 * f);
+            return mix(
+              mix(mHash(i), mHash(i + vec2(1.0, 0.0)), f.x),
+              mix(mHash(i + vec2(0.0, 1.0)), mHash(i + vec2(1.0, 1.0)), f.x),
+              f.y
+            );
+          }
+          float triMacroWeather(vec3 wp, vec3 wn) {
+            vec3 an = triWeights(wn);
+            float nx = mNoise(wp.zy * 0.42);
+            float ny = mNoise(wp.xz * 0.42 + vec2(3.7, 8.1));
+            float nz = mNoise(wp.xy * 0.42 + vec2(7.3, 2.4));
+            float coarse = nx * an.x + ny * an.y + nz * an.z;
+            float streak = mNoise(vec2(wp.x + wp.z, wp.y * 0.25) * 0.85);
+            return coarse * 0.65 + streak * 0.35;
           }
           vec4 sampleTriplanar(sampler2D tex, vec3 wp, vec3 wn, float s) {
             vec3 an = triWeights(wn);
@@ -250,8 +570,19 @@ export const Tex = {
           '#include <map_fragment>',
           `#ifdef USE_MAP
             vec4 sampledDiffuseColor = sampleTriplanar(map, vTriWorldPos, vTriWorldNorm, uTriScale);
+            float macroW = triMacroWeather(vTriWorldPos, vTriWorldNorm);
+            float microPatch = mNoise(vTriWorldPos.xz * 1.35 + vec2(vTriWorldPos.y * 0.45, -vTriWorldPos.y * 0.32));
+            // Architectural macro weathering breaks up repetition across large stone, timber & plaster surfaces
+            float weatherShade = 0.80 + macroW * 0.28 + microPatch * 0.12;
             diffuseColor *= sampledDiffuseColor;
+            diffuseColor.rgb *= weatherShade;
           #endif`,
+        )
+        .replace(
+          '#include <roughnessmap_fragment>',
+          `float roughnessFactor = roughness;
+          float dampSheen = mNoise(vTriWorldPos.xz * 0.75 + vTriWorldPos.y * 0.35);
+          roughnessFactor = mix(roughnessFactor, 0.56, smoothstep(0.62, 0.92, dampSheen) * 0.45);`,
         )
         .replace(
           '#include <normal_fragment_maps>',
@@ -262,6 +593,12 @@ export const Tex = {
             #endif
             normal = normalize((viewMatrix * vec4(worldN, 0.0)).xyz);
           #endif`,
+        )
+        .replace(
+          '#include <aomap_fragment>',
+          `#include <aomap_fragment>
+          reflectedLight.indirectDiffuse *= uIndirectScale;
+          reflectedLight.indirectSpecular *= uIndirectScale;`,
         );
     };
     return mat;

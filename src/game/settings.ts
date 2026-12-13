@@ -13,25 +13,25 @@ export interface GameSettings {
   dither_cell: number; // 1 = fine, 2 = chunky, 3 = coarse
   render_height: number;
   show_debug: boolean;
-  shadows: number; // 0 off, 1 sun+window, 2 sun+window+lantern
+  shadows: number; // 0 off, 1 standard, 2 full
   subtitles: boolean;
   muted: boolean;
   touch_controls: TouchMode;
 }
 
-const STORAGE_KEY = 'flannan_light_settings_v5';
+const STORAGE_KEY = 'flannan_light_settings_v6';
 
 export const DEFAULT_SETTINGS: GameSettings = {
   look_sensitivity: 0.0045,
-  palette: 0,
-  look_mode: 1,
-  brightness: 1.15,
-  dither_amount: 0.3,
-  contrast: 1.25,
-  dither_cell: 1,
-  render_height: 360,
+  palette: 2, // COLD
+  look_mode: 1, // Photo Film
+  brightness: 1.36,
+  dither_amount: 0.9,
+  contrast: 1.35,
+  dither_cell: 1, // Fine
+  render_height: 240,
   show_debug: false,
-  shadows: 1,
+  shadows: 2, // Full
   subtitles: true,
   muted: false,
   touch_controls: 'auto',

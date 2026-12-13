@@ -24,15 +24,14 @@ export class PostProcessPipeline {
   public uniforms: Record<string, THREE.IUniform>;
   private quadMesh: THREE.Mesh;
 
-  constructor(width: number, height: number) {
+  constructor(width: number, height: number, useHalfFloat = false) {
     this.target = new THREE.WebGLRenderTarget(width, height, {
       minFilter: THREE.NearestFilter,
       magFilter: THREE.NearestFilter,
       format: THREE.RGBAFormat,
-      type: THREE.UnsignedByteType,
+      type: useHalfFloat ? THREE.HalfFloatType : THREE.UnsignedByteType,
       depthBuffer: true,
     });
-    this.target.texture.colorSpace = THREE.SRGBColorSpace;
 
     this.uniforms = {
       tDiffuse: { value: this.target.texture },
@@ -53,13 +52,13 @@ export class PostProcessPipeline {
       edge_strength: { value: 0.1 },
       edge_threshold: { value: 0.12 },
       mode: { value: 1 },
-      grain: { value: 0.05 },
-      halation: { value: 0.7 },
-      flicker: { value: 0.035 },
-      photo_levels: { value: 24 },
+      grain: { value: 0.042 },
+      halation: { value: 0.92 },
+      flicker: { value: 0.022 },
+      photo_levels: { value: 48 },
       rain: { value: 0.25 },
-      warm_tint: { value: new THREE.Vector3(1.2, 0.9, 0.62) },
-      warm_gain: { value: 1.0 },
+      warm_tint: { value: new THREE.Vector3(1.26, 1.03, 0.68) },
+      warm_gain: { value: 1.15 },
     };
 
     const mat = new THREE.ShaderMaterial({
@@ -140,8 +139,32 @@ export class PostProcessPipeline {
           return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
         }
 
+        vec3 linearToSrgb(vec3 c) {
+          vec3 safe = max(c, vec3(0.0));
+          vec3 lo = safe * 12.92;
+          vec3 hi = 1.055 * pow(max(safe, vec3(0.00001)), vec3(1.0 / 2.4)) - 0.055;
+          return mix(lo, hi, step(vec3(0.0031308), safe));
+        }
+
+        vec3 sampleSrgb(vec2 uv) {
+          return linearToSrgb(texture2D(tDiffuse, uv).rgb);
+        }
+
+        float lumaOf(vec3 col) {
+          return dot(col, vec3(0.299, 0.587, 0.114));
+        }
+
         float lumaAt(vec2 uv) {
-          return dot(texture2D(tDiffuse, uv).rgb, vec3(0.299, 0.587, 0.114));
+          return lumaOf(sampleSrgb(uv));
+        }
+
+        // Shadow-preserving photographic highlight shoulder
+        float filmicShoulder(float x) {
+          float s = max(x, 0.0);
+          float lo = s * (0.97 + 0.08 * smoothstep(0.04, 0.48, s));
+          if (lo <= 0.58) return lo;
+          float over = lo - 0.58;
+          return 0.58 + over / (1.0 + over * 0.68);
         }
 
         float rainAt(vec2 uv, float t) {
@@ -157,39 +180,67 @@ export class PostProcessPipeline {
             float len = layer == 0 ? 0.07 : 0.04;
             float on = step(0.72, h) * smoothstep(0.0, 0.02, y) * (1.0 - smoothstep(len * 0.5, len, y));
             float thin = 1.0 - smoothstep(0.0, 0.18, abs(fract(q.x * cols) - 0.5));
-            r += on * thin * (layer == 0 ? 0.45 : 0.25);
+            r += on * thin * (layer == 0 ? 0.42 : 0.22);
           }
           return r;
         }
 
         void main() {
           vec2 px = 1.0 / uTexSize;
-          vec3 src = texture2D(tDiffuse, vUv).rgb;
-          float warm = clamp(((src.r - src.b) - 0.05) * 3.5, 0.0, 1.0) * warm_gain;
-          float l = lumaAt(vUv);
-          float edge = abs(l - lumaAt(vUv + vec2(px.x, 0.0)))
-            + abs(l - lumaAt(vUv - vec2(px.x, 0.0)))
-            + abs(l - lumaAt(vUv + vec2(0.0, px.y)))
-            + abs(l - lumaAt(vUv - vec2(0.0, px.y)));
+          vec3 src = sampleSrgb(vUv);
+          float warm = clamp(((src.r - src.b) - 0.07) * 3.1, 0.0, 1.0) * warm_gain;
+          float l = lumaOf(src);
+          float nL = lumaAt(vUv + vec2(px.x, 0.0));
+          float nR = lumaAt(vUv - vec2(px.x, 0.0));
+          float nU = lumaAt(vUv + vec2(0.0, px.y));
+          float nD = lumaAt(vUv - vec2(0.0, px.y));
+          float edge = abs(l - nL) + abs(l - nR) + abs(l - nU) + abs(l - nD);
 
           float lum = l * brightness;
+          float warmBleed = 0.0;
           if (mode == 1) {
+            // Micro-clarity on craggy stone, planks, and iron edges
+            float avgNb = (nL + nR + nU + nD) * 0.25;
+            lum += (l - avgNb) * 0.22;
+
+            // Dual-radius optical halation & warm lantern bloom
             float bleed = 0.0;
             for (int k = 0; k < 4; k++) {
-              vec2 o = vec2(k == 0 ? 3.0 : (k == 1 ? -3.0 : 0.0), k == 2 ? 3.0 : (k == 3 ? -3.0 : 0.0)) * px;
-              bleed += max(lumaAt(vUv + o) - 0.62, 0.0);
+              vec2 o1 = vec2(k == 0 ? 1.8 : (k == 1 ? -1.8 : 0.0), k == 2 ? 1.8 : (k == 3 ? -1.8 : 0.0)) * px;
+              vec2 o2 = vec2(k < 2 ? 3.8 : -3.8, (k == 0 || k == 2) ? 3.8 : -3.8) * px;
+              vec3 cA = sampleSrgb(vUv + o1);
+              vec3 cB = sampleSrgb(vUv + o2);
+              float lA = lumaOf(cA);
+              float lB = lumaOf(cB);
+              bleed += max(lA - 0.46, 0.0) * 0.60;
+              bleed += max(lB - 0.52, 0.0) * 0.40;
+              warmBleed += max(cA.r - cA.b - 0.06, 0.0) * lA * 0.48 + max(cB.r - cB.b - 0.06, 0.0) * lB * 0.36;
             }
-            lum += bleed * 0.25 * halation;
+            lum = filmicShoulder(lum + bleed * 0.25 * halation);
           }
+
           if (rain > 0.0) {
             lum += rainAt(vUv, uTime) * rain;
           }
           if (mode == 1 && flicker > 0.0) {
-            lum *= 1.0 + flicker * (0.6 + 0.4 * sin(uTime * 8.0 + hash21(vUv * 90.0) * 30.0));
+            lum *= 1.0 + flicker * (0.55 + 0.45 * sin(uTime * 7.5 + hash21(vUv * 90.0) * 30.0));
           }
-          lum = (lum - 0.5) * contrast + 0.5;
-          lum *= 1.0 - vignette * smoothstep(0.25, 0.85, length(vUv - 0.5) * 1.6);
-          lum *= 1.0 - edge_strength * smoothstep(edge_threshold, edge_threshold * 2.0, edge);
+          if (mode == 1) {
+            float cAmt = clamp(contrast - 1.0, 0.0, 1.0);
+            float toe = pow(clamp(lum, 0.0, 1.0), 1.0 + cAmt * 0.34);
+            float sCurve = smoothstep(0.0, 1.0, toe);
+            lum = mix(toe, sCurve, cAmt * 0.68);
+            if (contrast < 1.0) {
+              lum = mix(0.5, lum, contrast);
+            }
+          } else {
+            lum = (lum - 0.5) * contrast + 0.5;
+          }
+
+          // Smooth elliptical cinematic vignette framing
+          vec2 dv = (vUv - 0.5) * vec2(1.42, 1.62);
+          lum *= 1.0 - vignette * smoothstep(0.28, 0.94, length(dv));
+          lum *= 1.0 - edge_strength * smoothstep(edge_threshold, edge_threshold * 2.1, edge);
           lum = clamp(lum, 0.0, 1.0);
 
           ivec2 p = ivec2(floor(vUv * uTexSize)) / max(dither_cell, 1);
@@ -201,8 +252,12 @@ export class PostProcessPipeline {
             float g = (hash21(vec2(p) + floor(uTime * 12.0) * 17.0) - 0.5) * grain;
             float t4 = (bVal + 0.5) / 16.0 - 0.5;
             float q = float(photo_levels - 1);
-            float v = clamp(lum + g, 0.0, 1.0) * q + t4 * dither_amount;
-            gl_FragColor = vec4(ramp(floor(v + 0.5) / q) * mix(vec3(1.0), warm_tint, warm), 1.0);
+            float v = clamp(lum + g, 0.0, 1.0) * q + t4 * (dither_amount * 0.50);
+            float warmMix = clamp(warm + warmBleed * 0.9, 0.0, 1.0);
+            vec3 graded = ramp(floor(v + 0.5) / q) * mix(vec3(1.0), warm_tint, warmMix);
+            // Preserve crisp shadow depth and cool slate separation
+            vec3 naturalHint = mix(vec3(l), src, 0.24);
+            gl_FragColor = vec4(mix(graded, graded * (0.86 + naturalHint * 0.22), 0.30), 1.0);
           } else {
             float threshold = (bVal + 0.5) / 16.0;
             threshold = mix(0.5, threshold, dither_amount);
@@ -237,7 +292,7 @@ export class PostProcessPipeline {
     this.uniforms.vignette.value = vignette;
     this.uniforms.rain.value = rain;
     this.uniforms.mode.value = settings.look_mode;
-    this.uniforms.edge_strength.value = settings.look_mode === 1 ? 0.1 : 0.8;
+    this.uniforms.edge_strength.value = settings.look_mode === 1 ? 0.11 : 0.78;
   }
 
   public render(renderer: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.Camera, timeSec: number): void {

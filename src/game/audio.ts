@@ -67,6 +67,14 @@ class SoundEngine {
     void this.startCrackle();
   }
 
+  public getContext(): AudioContext | null {
+    return this.ctx;
+  }
+
+  public getOutputNode(): AudioNode | null {
+    return this.filmLowPass;
+  }
+
   private async startCrackle(): Promise<void> {
     if (this.crackleSrc || !this.ctx || !this.masterGain) return;
     const buf = await this.load('crackle');
@@ -239,10 +247,15 @@ export const AudioEngine = new SoundEngine();
 export class WeatherSoundController {
   public rain = 0.25;
   public underground = false;
+  public waveCrash = 0; // 0..1 synchronized to heavy cliff wave crash
+  public seaProximity = 1.0; // 0.35..1.0 based on distance/height from surf
   private muffle = 0;
   private sea: PlayingSound | null = null;
   private wind: PlayingSound | null = null;
   private rainSnd: PlayingSound | null = null;
+  private crashSrc: AudioBufferSourceNode | null = null;
+  private crashGain: GainNode | null = null;
+  private crashFilter: BiquadFilterNode | null = null;
   private disposed = false;
 
   public async start(): Promise<void> {
@@ -260,6 +273,50 @@ export class WeatherSoundController {
     this.sea = sea;
     this.wind = wind;
     this.rainSnd = rainSnd;
+    this.startCrashSynth();
+  }
+
+  private startCrashSynth(): void {
+    if (this.crashSrc || this.disposed) return;
+    const ctx = AudioEngine.getContext();
+    const out = AudioEngine.getOutputNode();
+    if (!ctx || !out) return;
+
+    // 4-second looping pink/brown surf roar noise buffer modulated dynamically on wave impacts
+    const len = ctx.sampleRate * 4;
+    const buf = ctx.createBuffer(1, len, ctx.sampleRate);
+    const ch = buf.getChannelData(0);
+    let b0 = 0;
+    let b1 = 0;
+    let b2 = 0;
+    for (let i = 0; i < len; i++) {
+      const white = Math.random() * 2 - 1;
+      b0 = 0.996 * b0 + white * 0.065;
+      b1 = 0.96 * b1 + white * 0.14;
+      b2 = 0.72 * b2 + white * 0.35;
+      ch[i] = Math.max(-1, Math.min(1, (b0 * 1.15 + b1 * 0.55 + b2 * 0.25) * 0.85));
+    }
+
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+    src.loop = true;
+
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.value = 340;
+    filter.Q.value = 0.85;
+
+    const gain = ctx.createGain();
+    gain.gain.value = 0.0;
+
+    src.connect(filter);
+    filter.connect(gain);
+    gain.connect(out);
+    src.start();
+
+    this.crashSrc = src;
+    this.crashFilter = filter;
+    this.crashGain = gain;
   }
 
   public update(delta: number): void {
@@ -269,9 +326,24 @@ export class WeatherSoundController {
     else if (this.muffle > target) this.muffle = Math.max(target, this.muffle - step);
 
     const m = -18.0 * this.muffle;
-    this.sea?.setVolumeDb(-6.0 + m);
+    const surgeBoost = this.waveCrash * 4.5 * this.seaProximity;
+    this.sea?.setVolumeDb(-6.0 + m + surgeBoost);
     this.wind?.setVolumeDb(-11.0 + m * 1.2);
     this.rainSnd?.setVolumeDb(linearToDb(Math.max(this.rain, 0.001)) - 4.0 + m * 1.3);
+
+    if (!this.crashSrc && !AudioEngine.muted) {
+      this.startCrashSynth();
+    }
+    if (this.crashGain && this.crashFilter) {
+      if (AudioEngine.muted) {
+        this.crashGain.gain.value = 0;
+      } else {
+        const crash = Math.pow(Math.max(0, Math.min(1, this.waveCrash)), 1.35);
+        const targetDb = -26.0 + crash * 22.0 + m * 1.15 + linearToDb(Math.max(this.seaProximity, 0.25));
+        this.crashGain.gain.value = dbToGain(targetDb);
+        this.crashFilter.frequency.value = 260 + crash * 1450 * (1 - this.muffle * 0.65);
+      }
+    }
   }
 
   public dispose(): void {
@@ -279,8 +351,16 @@ export class WeatherSoundController {
     this.sea?.stop();
     this.wind?.stop();
     this.rainSnd?.stop();
+    try {
+      this.crashSrc?.stop();
+    } catch {
+      // ignore
+    }
     this.sea = null;
     this.wind = null;
     this.rainSnd = null;
+    this.crashSrc = null;
+    this.crashFilter = null;
+    this.crashGain = null;
   }
 }

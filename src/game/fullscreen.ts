@@ -4,6 +4,18 @@ export function isFullscreen(): boolean {
   return Boolean(doc.fullscreenElement || doc.webkitFullscreenElement);
 }
 
+export function getAdaptiveViewportSize(el?: HTMLElement | null): { width: number; height: number } {
+  if (typeof window === 'undefined') return { width: 1280, height: 720 };
+  const rect = el?.getBoundingClientRect();
+  const vv = window.visualViewport;
+  const width = Math.round(rect?.width || vv?.width || document.documentElement.clientWidth || window.innerWidth);
+  const height = Math.round(rect?.height || vv?.height || document.documentElement.clientHeight || window.innerHeight);
+  return {
+    width: Math.max(240, width),
+    height: Math.max(200, height),
+  };
+}
+
 export async function enterLandscapeFullscreen(): Promise<boolean> {
   if (typeof document === 'undefined') return false;
   try {
@@ -32,6 +44,7 @@ export async function enterLandscapeFullscreen(): Promise<boolean> {
     // Orientation lock is only active on mobile browsers inside fullscreen
   }
 
+  window.dispatchEvent(new Event('resize'));
   return isFullscreen();
 }
 
@@ -55,6 +68,7 @@ export async function exitLandscapeFullscreen(): Promise<void> {
   } catch {
     // ignore
   }
+  window.dispatchEvent(new Event('resize'));
 }
 
 export async function toggleLandscapeFullscreen(): Promise<boolean> {

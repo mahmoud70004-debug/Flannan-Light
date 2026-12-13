@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { CollisionWorld, InteractableTarget } from './physics';
+import { HangingPendulum, type WindState } from './windPhysics';
 
 export const WALK_SPEED = 2.35;
 export const EYE_HEIGHT = 1.6;
@@ -23,9 +24,13 @@ export class PlayerController {
   public camera: THREE.PerspectiveCamera;
   public lanternLight!: THREE.PointLight;
   private lanternGroup = new THREE.Group();
+  private lanternLightAnchor = new THREE.Group();
+  private lanternActive = false;
   private lanternT = 0;
   private bobT = 0;
   private bobOffset = 0;
+  private lanternPendulum = new HangingPendulum(0.55, 3.8, 0.08);
+  private prevYaw = 0;
 
   constructor(scene: THREE.Scene, aspect: number) {
     this.camera = new THREE.PerspectiveCamera(72, aspect, 0.18, 280);
@@ -40,8 +45,11 @@ export class PlayerController {
     this.lanternGroup.scale.setScalar(0.85);
     this.camera.add(this.lanternGroup);
 
+    this.lanternLightAnchor.position.set(0.34, -0.40, -0.72);
+    this.camera.add(this.lanternLightAnchor);
+
     const iron = new THREE.MeshStandardMaterial({ color: new THREE.Color(0.08, 0.08, 0.08), roughness: 0.9 });
-    const glass = new THREE.MeshBasicMaterial({ color: new THREE.Color(1.0, 0.7, 0.36) });
+    const glass = new THREE.MeshBasicMaterial({ color: new THREE.Color(1.0, 0.72, 0.36) });
 
     const addPart = (size: [number, number, number], pos: [number, number, number], mat: THREE.Material) => {
       const m = new THREE.Mesh(new THREE.BoxGeometry(size[0], size[1], size[2]), mat);
@@ -59,19 +67,21 @@ export class PlayerController {
       }
     }
 
-    this.lanternLight = new THREE.PointLight(0xff9e4d, 3.4, 4.4, 1.5);
-    this.lanternLight.position.set(0, 0.02, 0);
-    this.lanternGroup.add(this.lanternLight);
+    // Keep PointLight permanently visible and toggle intensity only to prevent GLSL shader recompiles
+    this.lanternLight = new THREE.PointLight(0xffa448, 0, 8.5, 1.35);
+    this.lanternLight.visible = true;
+    this.lanternLightAnchor.add(this.lanternLight);
     this.setLantern(false);
   }
 
   public setLantern(on: boolean): void {
+    this.lanternActive = on;
     this.lanternGroup.visible = on;
-    this.lanternLight.visible = on;
+    this.lanternLight.intensity = on ? 5.8 : 0;
   }
 
   public lanternOn(): boolean {
-    return this.lanternGroup.visible;
+    return this.lanternActive;
   }
 
   public setPitch(p: number): void {
@@ -93,13 +103,37 @@ export class PlayerController {
     this.head.rotation.z = this.roll;
   }
 
-  public update(delta: number, moveInput: THREE.Vector2, collision: CollisionWorld): void {
-    if (this.lanternGroup.visible) {
+  public update(
+    delta: number,
+    moveInput: THREE.Vector2,
+    collision: CollisionWorld,
+    wind?: WindState,
+    indoors = false,
+  ): void {
+    if (this.lanternActive) {
       this.lanternT += delta;
       this.lanternLight.intensity =
-        3.4 * (1.0 + 0.06 * Math.sin(this.lanternT * 8.0) + 0.04 * Math.sin(this.lanternT * 21.0 + 1.3));
+        5.8 * (1.0 + 0.06 * Math.sin(this.lanternT * 8.0) + 0.04 * Math.sin(this.lanternT * 21.0 + 1.3));
       this.lanternGroup.position.y = -0.42 + Math.sin(this.lanternT * 2.1) * 0.006;
+      this.lanternLightAnchor.position.set(this.lanternGroup.position.x, this.lanternGroup.position.y + 0.02, -0.72);
+
+      const yawRate = (this.yaw - this.prevYaw) / Math.max(delta, 0.001);
+      const impulseX = -moveInput.x * 2.4 + yawRate * 0.12;
+      const impulseZ = -moveInput.y * 3.2;
+
+      let windForceX = 0;
+      let windForceZ = 0;
+      if (wind && !indoors) {
+        const cosY = Math.cos(this.yaw);
+        const sinY = Math.sin(this.yaw);
+        windForceX = (wind.direction.x * cosY - wind.direction.z * sinY) * wind.speed * 0.05;
+        windForceZ = (wind.direction.x * sinY + wind.direction.z * cosY) * wind.speed * 0.05;
+      }
+
+      this.lanternPendulum.update(delta, windForceX, windForceZ, impulseX, impulseZ);
+      this.lanternGroup.quaternion.copy(this.lanternPendulum.getQuat());
     }
+    this.prevYaw = this.yaw;
 
     if (this.physicsEnabled) {
       const sinY = Math.sin(this.yaw);

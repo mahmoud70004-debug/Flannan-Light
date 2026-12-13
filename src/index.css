@@ -1,22 +1,37 @@
 @import "tailwindcss";
 
 html,
-body,
-#root {
+body {
   width: 100%;
   height: 100%;
-  height: 100dvh;
   margin: 0;
   padding: 0;
   background: #050505;
   color: #f4f4f2;
   overflow: hidden;
+  overscroll-behavior: none;
   touch-action: none;
   font-family: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
 }
 
+#root {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+}
+
 .font-display {
   font-family: "Cormorant Garamond", Georgia, serif;
+}
+
+.font-old-english {
+  font-family: "IM Fell English", "Cormorant Garamond", "Palatino Linotype", "Book Antiqua", Georgia, serif;
+}
+
+.font-blackletter {
+  font-family: "UnifrakturMaguntia", "IM Fell English", Georgia, serif;
 }
 
 .font-mono-tabular {
@@ -26,4 +41,6 @@ body,
 
 canvas {
   display: block;
+  width: 100%;
+  height: 100%;
 }

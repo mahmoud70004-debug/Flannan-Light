@@ -3,6 +3,7 @@ import type { CollisionTri } from './meshBuilder';
 
 export interface SpatialCollisionTri extends CollisionTri {
   occludes: boolean;
+  stamp: number;
 }
 
 export interface DynamicBoxCollider {
@@ -188,7 +189,9 @@ export class CollisionWorld {
   private dynamicBoxes: DynamicBoxCollider[] = [];
   private interactables: InteractableTarget[] = [];
   private queryStamp = 0;
-  private triStamps = new WeakMap<SpatialCollisionTri, number>();
+  private scratchMove: SpatialCollisionTri[] = [];
+  private scratchVert: SpatialCollisionTri[] = [];
+  private scratchRay: SpatialCollisionTri[] = [];
 
   private key(ix: number, iz: number): string {
     return `${ix},${iz}`;
@@ -201,7 +204,7 @@ export class CollisionWorld {
       const b = transform ? src.b.clone().applyMatrix4(transform) : src.b.clone();
       const c = transform ? src.c.clone().applyMatrix4(transform) : src.c.clone();
       const n = rot ? src.n.clone().applyMatrix3(rot).normalize() : src.n.clone();
-      const tri: SpatialCollisionTri = { a, b, c, n, occludes };
+      const tri: SpatialCollisionTri = { a, b, c, n, occludes, stamp: 0 };
       this.allTris.push(tri);
       const minX = Math.floor(Math.min(a.x, b.x, c.x) / CELL_SIZE);
       const maxX = Math.floor(Math.max(a.x, b.x, c.x) / CELL_SIZE);
@@ -290,21 +293,22 @@ export class CollisionWorld {
     this.interactables = this.interactables.filter((i) => i.id !== id);
   }
 
-  private queryNearby(x: number, z: number, radius: number): SpatialCollisionTri[] {
+  private queryNearby(x: number, z: number, radius: number, out: SpatialCollisionTri[]): SpatialCollisionTri[] {
+    out.length = 0;
     this.queryStamp++;
     const stamp = this.queryStamp;
     const minX = Math.floor((x - radius) / CELL_SIZE);
     const maxX = Math.floor((x + radius) / CELL_SIZE);
     const minZ = Math.floor((z - radius) / CELL_SIZE);
     const maxZ = Math.floor((z + radius) / CELL_SIZE);
-    const out: SpatialCollisionTri[] = [];
     for (let ix = minX; ix <= maxX; ix++) {
       for (let iz = minZ; iz <= maxZ; iz++) {
         const arr = this.grid.get(this.key(ix, iz));
         if (!arr) continue;
-        for (const tri of arr) {
-          if (this.triStamps.get(tri) !== stamp) {
-            this.triStamps.set(tri, stamp);
+        for (let i = 0; i < arr.length; i++) {
+          const tri = arr[i];
+          if (tri.stamp !== stamp) {
+            tri.stamp = stamp;
             out.push(tri);
           }
         }
@@ -337,7 +341,7 @@ export class CollisionWorld {
       pos.x += vel.x * dt;
       pos.z += vel.z * dt;
 
-      const tris = this.queryNearby(pos.x, pos.z, radius + 0.6);
+      const tris = this.queryNearby(pos.x, pos.z, radius + 0.6, this.scratchMove);
       for (let iter = 0; iter < 3; iter++) {
         let pushed = false;
         for (const tri of tris) {
@@ -399,7 +403,7 @@ export class CollisionWorld {
     const nextY = pos.y + vel.y * delta;
 
     // Ceiling clamp so head never passes into low ceilings / stair undersides
-    const nearbyVert = this.queryNearby(pos.x, pos.z, radius + 0.5);
+    const nearbyVert = this.queryNearby(pos.x, pos.z, radius + 0.5, this.scratchVert);
     let minCeilingY = Infinity;
     _rayOrigin.set(pos.x, pos.y + 0.5, pos.z);
     for (const tri of nearbyVert) {
@@ -462,7 +466,7 @@ export class CollisionWorld {
   public raycastInteractable(origin: THREE.Vector3, dir: THREE.Vector3, maxDist: number): InteractableTarget | null {
     let wallDist = maxDist;
     _mid.copy(origin).addScaledVector(dir, maxDist * 0.5);
-    const tris = this.queryNearby(_mid.x, _mid.z, maxDist * 0.6 + 1.0);
+    const tris = this.queryNearby(_mid.x, _mid.z, maxDist * 0.6 + 1.0, this.scratchRay);
     for (const tri of tris) {
       if (!tri.occludes) continue;
       const t = rayTriangleIntersect(origin, dir, tri.a, tri.b, tri.c, wallDist);
@@ -474,7 +478,7 @@ export class CollisionWorld {
     let bestTarget: InteractableTarget | null = null;
     let bestDist = wallDist + 0.16;
     for (const item of this.interactables) {
-      item.object3D.updateMatrixWorld(true);
+      item.object3D.updateWorldMatrix(true, false);
       _obbMat.copy(item.object3D.matrixWorld);
       if (item.boxOffset) {
         _obbOffset.makeTranslation(item.boxOffset.x, item.boxOffset.y, item.boxOffset.z);

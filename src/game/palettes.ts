@@ -28,12 +28,14 @@ export function paletteColors(index: number): string[] {
   return PALETTE_PRESETS[((index % PALETTE_PRESETS.length) + PALETTE_PRESETS.length) % PALETTE_PRESETS.length].colors;
 }
 
+const _tmpColor = new THREE.Color();
+
 export function applyPaletteUniforms(uniforms: Record<string, THREE.IUniform>, index: number): void {
   const cols = paletteColors(index);
   uniforms.levels.value = cols.length;
   for (let i = 0; i < MAX_TONES; i++) {
     const hex = cols[Math.min(i, cols.length - 1)];
-    const c = new THREE.Color(hex);
-    (uniforms[`c${i}`].value as THREE.Vector3).set(c.r, c.g, c.b);
+    _tmpColor.set(hex).getRGB(_tmpColor, THREE.SRGBColorSpace);
+    (uniforms[`c${i}`].value as THREE.Vector3).set(_tmpColor.r, _tmpColor.g, _tmpColor.b);
   }
 }

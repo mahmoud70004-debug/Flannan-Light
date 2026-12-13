@@ -8,9 +8,13 @@ import { loadSettings, saveSettings, type GameSettings } from './game/settings';
 export function App() {
   const [settings, setSettings] = useState<GameSettings>(() => loadSettings());
   const [continueWatch, setContinueWatch] = useState(false);
+  const [autostart] = useState(() => {
+    const p = new URLSearchParams(window.location.search);
+    return p.get('autostart') === '1' || Boolean(p.get('spawn'));
+  });
   const [screen, setScreen] = useState<'title' | 'game'>(() => {
     const p = new URLSearchParams(window.location.search);
-    return p.get('spawn') ? 'game' : 'title';
+    return p.get('spawn') || p.get('autostart') === '1' ? 'game' : 'title';
   });
 
   const handleUpdateSettings = (next: GameSettings) => {
@@ -27,7 +31,7 @@ export function App() {
   };
 
   return (
-    <div className="w-full h-full bg-black text-white">
+    <div className="fixed inset-0 w-full h-full bg-black text-white overflow-hidden">
       {screen === 'title' ? (
         <TitleScreen
           settings={settings}
@@ -38,6 +42,7 @@ export function App() {
         <GameView
           settings={settings}
           continueWatch={continueWatch}
+          skipPrologue={autostart}
           onUpdateSettings={handleUpdateSettings}
           onExitToMenu={() => setScreen('title')}
         />

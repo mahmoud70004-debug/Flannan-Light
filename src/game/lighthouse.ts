@@ -3,8 +3,20 @@ import { RoomKit } from './roomKit';
 import { MeshBuilder, basisLookingAt, degToRad, wrapDeg } from './meshBuilder';
 import type { CollisionWorld } from './physics';
 import type { DoorController } from './interactables';
+import { AudioEngine } from './audio';
+import { buildSpiralRailSegments, isPointInUndergroundVault } from './lighthouseLayout';
 import { StoreRoom } from './storeRoom';
 import { Tex } from './tex';
+import { HangingPendulum, type WindState } from './windPhysics';
+
+interface TowerWindowSpec {
+  a: number;
+  halfDeg: number;
+  y0: number;
+  y1: number;
+  midY: number;
+  withLight: boolean;
+}
 
 export class Lighthouse extends RoomKit {
   public static readonly R_IN = 2.75;
@@ -38,54 +50,78 @@ export class Lighthouse extends RoomKit {
   public static readonly STORE_FRONT_Z = -5.2;
   public static readonly TERRAIN_HOLE = { x: 3.75, z: -4.4, w: 1.1, d: 3.8 };
 
-  // Clear of entrance (0 deg), shed door (90 deg), and bedroom door (180 deg) swing arcs
-  public static readonly PHONOGRAPH_POS = new THREE.Vector3(1.42, 0, 1.47);
-  public static readonly PHONOGRAPH_YAW = degToRad(44);
+  public static readonly ORDERS_DESK_POS = new THREE.Vector3(1.42, 0, 1.47);
+  public static readonly ORDERS_DESK_YAW = degToRad(44);
   public static readonly LOG_DESK_POS = new THREE.Vector3(-1.12, 0, -2.18);
   public static readonly LOG_DESK_YAW = degToRad(-24);
+  public static readonly BAROMETER_POS = MeshBuilder.polar(66, 2.71, 1.52);
 
   public entranceDoor!: DoorController;
   public stairDoor!: DoorController;
   public bedroomDoor!: DoorController;
   public store!: StoreRoom;
 
+  public tableLanternLit = false;
+  private tableLanternLight!: THREE.PointLight;
+  private tableLanternGlassMat!: THREE.MeshStandardMaterial;
+  private tableLanternFlickerT = 0;
+
+  private barometerNeedle?: THREE.Object3D;
   private glassMat!: THREE.MeshStandardMaterial;
   private glazingMat!: THREE.MeshStandardMaterial;
+  private windowPaneMat!: THREE.ShaderMaterial;
   private brassMat!: THREE.MeshStandardMaterial;
   private beamGroup!: THREE.Group;
+  private beamVisuals = new THREE.Group();
   private spotLight!: THREE.SpotLight;
   private gateLight!: THREE.PointLight;
   private gateMesh!: THREE.Mesh;
+  private gateCapMesh!: THREE.Mesh;
+  private gateLanternGroup = new THREE.Group();
+  private gatePendulum = new HangingPendulum(0.85, 2.0, 0.09);
+  private yawRad = 0;
   private haloMesh!: THREE.Mesh;
   private glowBelowMesh!: THREE.Mesh;
-  private windowOutMat!: THREE.MeshStandardMaterial;
-  private windowInMat!: THREE.MeshBasicMaterial;
-  private interiorLights: THREE.PointLight[] = [];
+  private windowSpotLights: Array<{ light: THREE.SpotLight; baseIntensity: number }> = [];
+  private windowShadowDirtyFrames = 3;
 
-  private phonographMandrel?: THREE.Object3D;
-  private phonographPlaying = false;
   private clockworkWheel?: THREE.Object3D;
   private clockworkSpinning = false;
   private wetPrintsGroup = new THREE.Group();
 
   constructor(collision: CollisionWorld, pos: THREE.Vector3, yawRad: number) {
     super(collision);
+    this.yawRad = yawRad;
     this.group.position.copy(pos);
     this.group.rotation.y = yawRad;
     this.group.updateMatrixWorld(true);
 
-    this.windowOutMat = new THREE.MeshStandardMaterial({
-      color: new THREE.Color(0.05, 0.05, 0.055),
-      roughness: 0.15,
-      polygonOffset: true,
-      polygonOffsetFactor: -1,
-      polygonOffsetUnits: -1,
-    });
-    this.windowInMat = new THREE.MeshBasicMaterial({
-      color: new THREE.Color(0.75, 0.75, 0.75),
-      polygonOffset: true,
-      polygonOffsetFactor: -1,
-      polygonOffsetUnits: -1,
+    // Custom matte-rim architectural glass: completely free of PointLight/SpotLight circular specular hotspots
+    this.windowPaneMat = new THREE.ShaderMaterial({
+      uniforms: {
+        uSkyTint: { value: new THREE.Color(0.56, 0.57, 0.59) },
+      },
+      transparent: true,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+      vertexShader: `
+        varying vec2 vUv;
+        void main() {
+          vUv = uv;
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }
+      `,
+      fragmentShader: `
+        uniform vec3 uSkyTint;
+        varying vec2 vUv;
+        void main() {
+          vec2 edge = min(vUv, 1.0 - vUv);
+          float border = 1.0 - smoothstep(0.02, 0.16, min(edge.x, edge.y));
+          float streak = smoothstep(0.65, 0.98, sin(vUv.x * 38.0 + vUv.y * 6.0) * 0.5 + 0.5) * 0.035;
+          float alpha = 0.045 + border * 0.13 + streak;
+          gl_FragColor = vec4(uSkyTint * 0.9, alpha);
+        }
+      `,
     });
     this.brassMat = new THREE.MeshStandardMaterial({
       color: new THREE.Color(0.68, 0.64, 0.56),
@@ -102,8 +138,8 @@ export class Lighthouse extends RoomKit {
     this.buildShed();
     this.buildGroundFloorProps();
     this.buildGroundRoutineProps();
+    this.buildBarometer();
     this.buildWetFootprints();
-    this.buildInteriorLights();
     this.buildBeamAndLamps();
     this.flushBatches();
     this.buildStore();
@@ -161,25 +197,81 @@ export class Lighthouse extends RoomKit {
       angles.push(wrapDeg(op[0] - half));
       angles.push(wrapDeg(op[0] + half));
     }
+
+    // Collect real cutout tower windows (ground west ocean window + 5 spiral stair windows)
+    const winSpecs: TowerWindowSpec[] = [
+      { a: -95, halfDeg: 5.8, y0: 1.0, y1: 1.92, midY: 1.46, withLight: true },
+    ];
+    for (const t of [150, 330, 510, 690, 870]) {
+      let a = Lighthouse.stairAngle(t);
+      if (Lighthouse.inCut(a, cuts)) a -= 25;
+      const y = Lighthouse.stairY(t) + 1.5;
+      winSpecs.push({
+        a,
+        halfDeg: 5.2,
+        y0: y - 0.5,
+        y1: y + 0.5,
+        midY: y,
+        withLight: t === 150,
+      });
+    }
+
+    for (const w of winSpecs) {
+      angles.push(wrapDeg(w.a - w.halfDeg));
+      angles.push(wrapDeg(w.a + w.halfDeg));
+    }
+
     angles.sort((a, b) => a - b);
-    angles.push(angles[0] + 360);
+    const deduped: number[] = [];
+    for (const a of angles) {
+      if (deduped.length === 0 || a - deduped[deduped.length - 1] > 0.05) {
+        deduped.push(a);
+      }
+    }
+    deduped.push(deduped[0] + 360);
 
     const slope = (Lighthouse.R_BASE - Lighthouse.R_TOP) / Lighthouse.TOP_Y;
     const on = (a: number) => MeshBuilder.radial(a).add(new THREE.Vector3(0, slope, 0)).normalize();
-    // End outer shell 6mm below TOP_Y and inner shell below top slab to eliminate rim Z-fighting
     const bands: Array<[number, number]> = [
       [Lighthouse.FOOT_Y, 0.0],
       [0.0, Lighthouse.DOOR_H],
       [Lighthouse.DOOR_H, Lighthouse.TOP_Y - 0.006],
     ];
 
+    const emitOuterBand = (a0: number, a1: number, ya: number, yb: number) => {
+      if (yb - ya < 0.01) return;
+      outer.quadN(
+        Lighthouse.p(a0, Lighthouse.rOut(ya), ya),
+        Lighthouse.p(a1, Lighthouse.rOut(ya), ya),
+        Lighthouse.p(a1, Lighthouse.rOut(yb), yb),
+        Lighthouse.p(a0, Lighthouse.rOut(yb), yb),
+        on(a0),
+        on(a1),
+        on(a1),
+        on(a0),
+      );
+    };
+    const emitInnerBand = (a0: number, a1: number, ya: number, yb: number) => {
+      if (yb - ya < 0.01) return;
+      inner.quadN(
+        Lighthouse.p(a0, Lighthouse.R_IN, ya),
+        Lighthouse.p(a1, Lighthouse.R_IN, ya),
+        Lighthouse.p(a1, Lighthouse.R_IN, yb),
+        Lighthouse.p(a0, Lighthouse.R_IN, yb),
+        MeshBuilder.radial(a0).negate(),
+        MeshBuilder.radial(a1).negate(),
+        MeshBuilder.radial(a1).negate(),
+        MeshBuilder.radial(a0).negate(),
+      );
+    };
+
     for (let bi = 0; bi < bands.length; bi++) {
       const [y0, y1] = bands[bi];
       const innerY1 = bi === 2 ? Lighthouse.TOP_Y - 0.354 : y1;
-      for (let i = 0; i < angles.length - 1; i++) {
-        const a0 = angles[i];
-        const a1 = angles[i + 1];
-        if (a1 - a0 < 0.01) continue;
+      for (let i = 0; i < deduped.length - 1; i++) {
+        const a0 = deduped[i];
+        const a1 = deduped[i + 1];
+        if (a1 - a0 < 0.05) continue;
         const mid = (a0 + a1) * 0.5;
         if (bi === 1 && Lighthouse.inCut(mid, cuts)) {
           jamb.quad(
@@ -189,41 +281,46 @@ export class Lighthouse extends RoomKit {
             Lighthouse.p(a0, Lighthouse.rOut(y1), y1),
             new THREE.Vector3(0, -1, 0),
           );
-          // Threshold sits 4mm below ground FLOOR_Y so no coplanar floor overlap occurs
           jamb.quad(
-            Lighthouse.p(a0, Lighthouse.R_IN + 0.01, Lighthouse.FLOOR_Y - 0.004),
-            Lighthouse.p(a1, Lighthouse.R_IN + 0.01, Lighthouse.FLOOR_Y - 0.004),
-            Lighthouse.p(a1, Lighthouse.rOut(0) + 0.04, Lighthouse.FLOOR_Y - 0.004),
-            Lighthouse.p(a0, Lighthouse.rOut(0) + 0.04, Lighthouse.FLOOR_Y - 0.004),
+            Lighthouse.p(a0, Lighthouse.R_IN + 0.02, Lighthouse.FLOOR_Y - 0.002),
+            Lighthouse.p(a1, Lighthouse.R_IN + 0.02, Lighthouse.FLOOR_Y - 0.002),
+            Lighthouse.p(a1, Lighthouse.rOut(0) + 0.02, Lighthouse.FLOOR_Y - 0.002),
+            Lighthouse.p(a0, Lighthouse.rOut(0) + 0.02, Lighthouse.FLOOR_Y - 0.002),
             new THREE.Vector3(0, 1, 0),
           );
           continue;
         }
-        outer.quadN(
-          Lighthouse.p(a0, Lighthouse.rOut(y0), y0),
-          Lighthouse.p(a1, Lighthouse.rOut(y0), y0),
-          Lighthouse.p(a1, Lighthouse.rOut(y1), y1),
-          Lighthouse.p(a0, Lighthouse.rOut(y1), y1),
-          on(a0),
-          on(a1),
-          on(a1),
-          on(a0),
-        );
+
+        const sliceWins =
+          bi === 0
+            ? []
+            : winSpecs
+                .filter((w) => Math.abs(wrapDeg(mid - w.a)) < w.halfDeg - 0.02 && w.y1 > y0 + 0.01 && w.y0 < y1 - 0.01)
+                .sort((p, q) => p.y0 - q.y0);
+
+        let curOut = y0;
+        for (const w of sliceWins) {
+          const wy0 = Math.max(y0, w.y0);
+          const wy1 = Math.min(y1, w.y1);
+          emitOuterBand(a0, a1, curOut, wy0);
+          curOut = Math.max(curOut, wy1);
+        }
+        emitOuterBand(a0, a1, curOut, y1);
+
         if (bi > 0) {
-          inner.quadN(
-            Lighthouse.p(a0, Lighthouse.R_IN, y0),
-            Lighthouse.p(a1, Lighthouse.R_IN, y0),
-            Lighthouse.p(a1, Lighthouse.R_IN, innerY1),
-            Lighthouse.p(a0, Lighthouse.R_IN, innerY1),
-            MeshBuilder.radial(a0).negate(),
-            MeshBuilder.radial(a1).negate(),
-            MeshBuilder.radial(a1).negate(),
-            MeshBuilder.radial(a0).negate(),
-          );
+          let curIn = y0;
+          for (const w of sliceWins) {
+            const wy0 = Math.max(y0, w.y0);
+            const wy1 = Math.min(innerY1, w.y1);
+            emitInnerBand(a0, a1, curIn, wy0);
+            curIn = Math.max(curIn, wy1);
+          }
+          emitInnerBand(a0, a1, curIn, innerY1);
         }
       }
     }
 
+    // Door jamb sides
     for (const c of cuts) {
       for (const [ang, dir] of [
         [c[0], 1.0],
@@ -231,13 +328,49 @@ export class Lighthouse extends RoomKit {
       ] as const) {
         const t = MeshBuilder.radial(ang + 90).multiplyScalar(dir);
         jamb.quad(
-          Lighthouse.p(ang, Lighthouse.R_IN + 0.002, 0),
+          Lighthouse.p(ang, Lighthouse.R_IN + 0.016, 0),
           Lighthouse.p(ang, Lighthouse.rOut(0), 0),
           Lighthouse.p(ang, Lighthouse.rOut(Lighthouse.DOOR_H), Lighthouse.DOOR_H),
-          Lighthouse.p(ang, Lighthouse.R_IN + 0.002, Lighthouse.DOOR_H),
+          Lighthouse.p(ang, Lighthouse.R_IN + 0.016, Lighthouse.DOOR_H),
           t,
         );
       }
+    }
+
+    // Real 3D deep stone reveals for every tower window cutout
+    for (const w of winSpecs) {
+      const aL = w.a - w.halfDeg;
+      const aR = w.a + w.halfDeg;
+      const tL = MeshBuilder.radial(aL + 90);
+      const tR = MeshBuilder.radial(aR + 90).negate();
+      jamb.quad(
+        Lighthouse.p(aL, Lighthouse.R_IN, w.y0),
+        Lighthouse.p(aL, Lighthouse.rOut(w.y0), w.y0),
+        Lighthouse.p(aL, Lighthouse.rOut(w.y1), w.y1),
+        Lighthouse.p(aL, Lighthouse.R_IN, w.y1),
+        tL,
+      );
+      jamb.quad(
+        Lighthouse.p(aR, Lighthouse.R_IN, w.y0),
+        Lighthouse.p(aR, Lighthouse.rOut(w.y0), w.y0),
+        Lighthouse.p(aR, Lighthouse.rOut(w.y1), w.y1),
+        Lighthouse.p(aR, Lighthouse.R_IN, w.y1),
+        tR,
+      );
+      jamb.quad(
+        Lighthouse.p(aL, Lighthouse.R_IN, w.y0),
+        Lighthouse.p(aR, Lighthouse.R_IN, w.y0),
+        Lighthouse.p(aR, Lighthouse.rOut(w.y0), w.y0),
+        Lighthouse.p(aL, Lighthouse.rOut(w.y0), w.y0),
+        new THREE.Vector3(0, 1, 0),
+      );
+      jamb.quad(
+        Lighthouse.p(aL, Lighthouse.R_IN, w.y1),
+        Lighthouse.p(aR, Lighthouse.R_IN, w.y1),
+        Lighthouse.p(aR, Lighthouse.rOut(w.y1), w.y1),
+        Lighthouse.p(aL, Lighthouse.rOut(w.y1), w.y1),
+        new THREE.Vector3(0, -1, 0),
+      );
     }
 
     // Corbel under gallery
@@ -260,40 +393,156 @@ export class Lighthouse extends RoomKit {
       );
     }
 
-    this.addBuilder(outer, this._whitewash, 1);
-    this.addBuilder(inner, this._whitewash, 2);
-    this.addBuilder(jamb, this._stone, 3);
-
-    const zFace = Math.sqrt(Lighthouse.R_BASE * Lighthouse.R_BASE - 0.9 * 0.9);
-    for (const sx of [-0.86, 0.86]) {
-      this.batchBox(new THREE.Vector3(0.26, Lighthouse.DOOR_H + 0.3, 0.2), new THREE.Vector3(sx, (Lighthouse.DOOR_H + 0.3) / 2, zFace), this._stone, 1);
+    // Monumental granite base plinth skirt on exposed exterior tower arcs + 3 carved stone string-course belts above roofs
+    const trimOut = new MeshBuilder(false);
+    for (const [a0, a1] of [
+      [-156, -13],
+      [13, 52],
+    ] as const) {
+      trimOut.ringSector(Lighthouse.R_BASE - 0.02, Lighthouse.R_BASE + 0.16, a0, a1, Lighthouse.FOOT_Y, 0.85, 10);
+      trimOut.ringSector(Lighthouse.rOut(0.85) - 0.02, Lighthouse.rOut(0.85) + 0.09, a0, a1, 0.85, 1.06, 10);
     }
-    this.batchBox(new THREE.Vector3(2.0, 0.34, 0.22), new THREE.Vector3(0, Lighthouse.DOOR_H + 0.32, zFace + 0.02), this._stone, 1);
+    for (const beltY of [4.55, 9.75, 14.75]) {
+      const rB = Lighthouse.rOut(beltY);
+      trimOut.ringSector(rB - 0.03, rB + 0.11, -180, 180, beltY, beltY + 0.22, 10);
+    }
+    this.addBuilder(trimOut, this._stone, 1);
 
-    for (const t of [150, 330, 510, 690, 870]) {
-      let a = Lighthouse.stairAngle(t);
-      if (Lighthouse.inCut(a, cuts)) a -= 25;
-      const y = Lighthouse.stairY(t) + 1.5;
-      this.addWindow(a, y);
+    // 16 carved stone corbel brackets supporting the upper gallery deck
+    for (let k = 0; k < 16; k++) {
+      const a = -180 + k * 22.5;
+      const nR = MeshBuilder.radial(a);
+      const basis = basisLookingAt(nR.clone().negate());
+      const rMid = (Lighthouse.rOut(Lighthouse.TOP_Y - 1.2) + Lighthouse.GALLERY_R) * 0.5 - 0.04;
+      this.batchBox(
+        new THREE.Vector3(0.24, 0.72, 0.42),
+        Lighthouse.p(a, rMid, Lighthouse.TOP_Y - 0.82),
+        this._stone,
+        1,
+        basis.clone().multiply(new THREE.Matrix4().makeRotationX(-0.42)),
+      );
+    }
+
+    // Ground floor interior stone skirting plinth & oak dado rail (skipping doorway cuts, stair base & ground window)
+    const trimSkipCuts: Array<[number, number]> = [
+      ...cuts.map(([a, b]) => [a - 3.5, b + 3.5] as [number, number]),
+      [-101.2, -88.8],
+    ];
+    const skirtIn = new MeshBuilder(false);
+    for (let k = 0; k < 48; k++) {
+      const a0 = -180 + k * 7.5;
+      const a1 = a0 + 7.5;
+      const mid = (a0 + a1) * 0.5;
+      if (Lighthouse.inCut(mid, trimSkipCuts) || (mid >= -74 && mid <= -12)) continue;
+      skirtIn.ringSector(Lighthouse.R_IN - 0.045, Lighthouse.R_IN + 0.01, a0, a1, Lighthouse.FLOOR_Y, 0.42, 7.5);
+    }
+    this.addBuilder(skirtIn, this._stoneIn, 2);
+
+    const dadoIn = new MeshBuilder(false);
+    for (let k = 0; k < 48; k++) {
+      const a0 = -180 + k * 7.5;
+      const a1 = a0 + 7.5;
+      const mid = (a0 + a1) * 0.5;
+      if (Lighthouse.inCut(mid, trimSkipCuts) || (mid >= -86 && mid <= -10)) continue;
+      dadoIn.ringSector(Lighthouse.R_IN - 0.04, Lighthouse.R_IN + 0.005, a0, a1, 0.96, 1.03, 7.5);
+    }
+    this.addBuilder(dadoIn, this._darkWoodIn, 2);
+
+    // Inner oak door architrave frames for entrance, stair, and bedroom openings (rest flush on FLOOR_Y)
+    const archPostH = Lighthouse.DOOR_H - Lighthouse.FLOOR_Y;
+    for (const [ang, w] of Lighthouse.OPENINGS) {
+      const dir = MeshBuilder.radial(ang);
+      const basis = basisLookingAt(dir.clone().negate());
+      const side = new THREE.Vector3(-dir.z, 0, dir.x);
+      const pMid = Lighthouse.p(ang, Lighthouse.R_IN - 0.015, 0);
+      for (const s of [-1, 1]) {
+        const postPos = pMid.clone().addScaledVector(side, s * (w * 0.5 + 0.045));
+        postPos.y = Lighthouse.FLOOR_Y + archPostH * 0.5;
+        this.batchBox(new THREE.Vector3(0.1, archPostH, 0.12), postPos, this._darkWoodIn, 2, basis);
+      }
+      const headPos = pMid.clone();
+      headPos.y = Lighthouse.DOOR_H + 0.05;
+      this.batchBox(new THREE.Vector3(w + 0.22, 0.12, 0.14), headPos, this._darkWoodIn, 2, basis);
+    }
+
+    this.addBuilder(outer, this._whitewash, 1);
+    this.addBuilder(inner, this._whitewashIn, 2);
+    this.addBuilder(jamb, this._stoneIn, 3);
+
+    // Monumental granite entrance portal: stepped threshold (below FLOOR_Y so entrance door clears), pilasters & keystone
+    const zFace = Math.sqrt(Lighthouse.R_BASE * Lighthouse.R_BASE - 0.9 * 0.9);
+    this.batchBox(new THREE.Vector3(1.88, 0.08, 0.62), new THREE.Vector3(0, -0.015, zFace + 0.22), this._stone, 1);
+    for (const sx of [-0.86, 0.86]) {
+      this.batchBox(new THREE.Vector3(0.28, Lighthouse.DOOR_H + 0.34, 0.22), new THREE.Vector3(sx, (Lighthouse.DOOR_H + 0.34) / 2, zFace), this._stone, 1);
+      this.batchBox(new THREE.Vector3(0.36, 0.14, 0.28), new THREE.Vector3(sx, Lighthouse.DOOR_H + 0.12, zFace + 0.01), this._stone, 1);
+    }
+    this.batchBox(new THREE.Vector3(2.14, 0.36, 0.24), new THREE.Vector3(0, Lighthouse.DOOR_H + 0.32, zFace + 0.02), this._stone, 1);
+    this.batchBox(new THREE.Vector3(0.42, 0.44, 0.3), new THREE.Vector3(0, Lighthouse.DOOR_H + 0.35, zFace + 0.05), this._stone, 1);
+
+    for (const w of winSpecs) {
+      this.addWindowFrameAndGlass(w);
     }
   }
 
-  private addWindow(a: number, y: number): void {
-    const r = Lighthouse.rOut(y);
-    const n = MeshBuilder.radial(a);
+  private addWindowFrameAndGlass(w: TowerWindowSpec): void {
+    const r = Lighthouse.rOut(w.midY);
+    const rMid = (Lighthouse.R_IN + r) * 0.5;
+    const winW = 2 * Lighthouse.R_IN * Math.sin(degToRad(w.halfDeg));
+    const winH = w.y1 - w.y0;
+    const n = MeshBuilder.radial(w.a);
     const basis = basisLookingAt(n.clone().negate());
-    this.batchBox(new THREE.Vector3(0.42, 1.0, 0.06), Lighthouse.p(a, r + 0.025, y), this.windowOutMat, 1, basis);
-    this.batchBox(new THREE.Vector3(0.6, 0.16, 0.12), Lighthouse.p(a, r + 0.035, y + 0.58), this._stone, 1, basis);
-    this.batchBox(new THREE.Vector3(0.56, 0.1, 0.12), Lighthouse.p(a, r + 0.035, y - 0.55), this._stone, 1, basis);
-    this.batchBox(new THREE.Vector3(0.32, 0.9, 0.04), Lighthouse.p(a, Lighthouse.R_IN - 0.025, y), this.windowInMat, 2, basis);
+
+    // Exterior dressed stone surround: lintel with central keystone, corbelled sill & side quoins
+    this.batchBox(new THREE.Vector3(winW + 0.24, 0.13, 0.15), Lighthouse.p(w.a, r + 0.035, w.y1 + 0.045), this._stone, 1, basis);
+    this.batchBox(new THREE.Vector3(0.18, 0.18, 0.18), Lighthouse.p(w.a, r + 0.05, w.y1 + 0.06), this._stone, 1, basis);
+    this.batchBox(new THREE.Vector3(winW + 0.22, 0.1, 0.17), Lighthouse.p(w.a, r + 0.04, w.y0 - 0.04), this._stone, 1, basis);
+    const sideTangent = new THREE.Vector3(-n.z, 0, n.x);
+    for (const s of [-1, 1]) {
+      const qPos = Lighthouse.p(w.a, r + 0.025, w.midY).addScaledVector(sideTangent, s * (winW * 0.5 + 0.09));
+      this.batchBox(new THREE.Vector3(0.12, winH + 0.04, 0.13), qPos, this._stone, 1, basis);
+    }
+
+    // Timber cross-mullions inside window frame (physical light & shadow bars)
+    this.batchBox(new THREE.Vector3(0.045, winH - 0.02, 0.06), Lighthouse.p(w.a, rMid, w.midY), this._darkWoodIn, 2, basis);
+    this.batchBox(new THREE.Vector3(winW - 0.02, 0.045, 0.06), Lighthouse.p(w.a, rMid, w.midY), this._darkWoodIn, 2, basis);
+
+    // Thin matte-sheen architectural glass pane (zero point-light disc reflections)
+    const pane = new THREE.Mesh(new THREE.PlaneGeometry(winW - 0.02, winH - 0.02), this.windowPaneMat);
+    pane.position.copy(Lighthouse.p(w.a, rMid, w.midY));
+    pane.quaternion.setFromRotationMatrix(basis);
+    pane.castShadow = false;
+    pane.receiveShadow = false;
+    this.group.add(pane);
+
+    // Window safety collider (non-occluding)
+    const xf = this.group.matrixWorld.clone().multiply(basis.clone().setPosition(Lighthouse.p(w.a, rMid, w.midY)));
+    this.collision.addBox(new THREE.Vector3(winW, winH, 0.18), new THREE.Vector3(0, 0, 0), xf, false);
+
+    if (w.withLight) {
+      const spot = new THREE.SpotLight(0xd5dee8, 8.5, 9.8, 0.95, 0.65, 1.15);
+      spot.position.copy(Lighthouse.p(w.a, r + 0.45, w.midY + 0.18));
+      const target = new THREE.Object3D();
+      target.position.copy(Lighthouse.p(w.a, 0.25, Math.max(0.25, w.midY - 1.25)));
+      this.group.add(target);
+      spot.target = target;
+      spot.castShadow = true;
+      spot.shadow.mapSize.set(512, 512);
+      spot.shadow.camera.near = 0.25;
+      spot.shadow.camera.far = 9.2;
+      spot.shadow.bias = -0.0006;
+      spot.shadow.normalBias = 0.012;
+      spot.shadow.autoUpdate = false;
+      spot.shadow.needsUpdate = true;
+      this.group.add(spot);
+      this.windowSpotLights.push({ light: spot, baseIntensity: 8.5 });
+    }
   }
 
   private buildFloors(): void {
     const ground = new MeshBuilder();
-    ground.ringSector(0, Lighthouse.R_IN + 0.02, -180, 180, Lighthouse.FLOOR_Y - 0.3, Lighthouse.FLOOR_Y);
-    this.addBuilder(ground, this._flags, 2);
+    ground.ringSector(0, Lighthouse.R_IN + 0.015, -180, 180, Lighthouse.FLOOR_Y - 0.3, Lighthouse.FLOOR_Y);
+    this.addBuilder(ground, this._flagsIn, 2);
 
-    // Top deck split into clean non-overlapping radial zones
     const top = new MeshBuilder();
     const y0 = Lighthouse.TOP_Y - 0.35;
     top.ringSector(0, Lighthouse.STAIR_R - 0.002, -180, 180, y0, Lighthouse.TOP_Y);
@@ -309,7 +558,7 @@ export class Lighthouse extends RoomKit {
     const dir = d.clone().divideScalar(len);
     const up = Math.abs(dir.y) < 0.95 ? new THREE.Vector3(0, 1, 0) : new THREE.Vector3(1, 0, 0);
     const basis = basisLookingAt(dir, up);
-    this.batchBox(new THREE.Vector3(thick, thick, len), new THREE.Vector3().addVectors(a, b).multiplyScalar(0.5), mat ?? this._iron, layer, basis);
+    this.batchBox(new THREE.Vector3(thick, thick, len), new THREE.Vector3().addVectors(a, b).multiplyScalar(0.5), mat ?? this._ironIn, layer, basis);
   }
 
   private buildSpiral(): void {
@@ -322,7 +571,7 @@ export class Lighthouse extends RoomKit {
       const top = Lighthouse.stairY((t0 + t1) * 0.5);
       steps.ringSector(
         Lighthouse.STAIR_R,
-        Lighthouse.R_IN + 0.08,
+        Lighthouse.R_IN - 0.002,
         Lighthouse.stairAngle(t1),
         Lighthouse.stairAngle(t0),
         top - 0.34,
@@ -330,9 +579,8 @@ export class Lighthouse extends RoomKit {
         dt,
       );
     }
-    this.addBuilder(steps, this._flags, 2);
+    this.addBuilder(steps, this._flagsIn, 2);
 
-    // Smooth helical collision ramp (non-occluding for interactable raycasts)
     const total = 360 * Lighthouse.TURNS;
     let t = 0;
     const ramp = new MeshBuilder(true);
@@ -357,18 +605,77 @@ export class Lighthouse extends RoomKit {
     this.collision.addTriangles(ramp.faces, this.group.matrixWorld, false);
     this.collision.addTriangles(rail.faces, this.group.matrixWorld, false);
 
-    t = 0;
-    while (t <= total + 0.01) {
-      const a = Lighthouse.stairAngle(t);
-      const y = Lighthouse.stairY(t);
-      this.batchBox(new THREE.Vector3(0.035, 0.95, 0.035), Lighthouse.p(a, Lighthouse.STAIR_R + 0.05, y + 0.475), this._iron, 2);
-      if (t < total) {
-        const p0 = Lighthouse.p(a, Lighthouse.STAIR_R + 0.05, y + 0.97);
-        const p1 = Lighthouse.p(Lighthouse.stairAngle(t + dt), Lighthouse.STAIR_R + 0.05, Lighthouse.stairY(t + dt) + 0.97);
-        this.rod(p0, p1, 0.05, 2);
+    // Full 3-turn spiral wrought-iron balustrade (inner safety rails + outer oak wall rail)
+    // Collision rail ribbon remains at STAIR_R - 0.04 so walking clearance >= 0.85m is completely unobstructed
+    const railSegs = buildSpiralRailSegments(
+      Lighthouse.STAIR_R,
+      Lighthouse.R_IN,
+      Lighthouse.PITCH,
+      Lighthouse.TURNS,
+      Lighthouse.STAIR_START,
+      Lighthouse.STEPS_PER_TURN,
+    );
+    for (let i = 0; i < railSegs.length; i++) {
+      const seg = railSegs[i];
+      const a = seg.angleDeg;
+      const y = seg.y;
+      // Vertical wrought-iron baluster post + decorative collar flange
+      this.batchBox(new THREE.Vector3(0.036, 0.96, 0.036), Lighthouse.p(a, seg.innerPostRadius, y + 0.48), this._ironIn, 2);
+      this.batchBox(new THREE.Vector3(0.064, 0.045, 0.064), Lighthouse.p(a, seg.innerPostRadius, y + 0.46), this._ironIn, 2);
+      if (i < railSegs.length - 1) {
+        const next = railSegs[i + 1];
+        // Top forged handrail + middle safety bar along inner stair lip
+        this.rod(
+          Lighthouse.p(a, seg.innerPostRadius, y + 0.96),
+          Lighthouse.p(next.angleDeg, next.innerPostRadius, next.y + 0.96),
+          0.048,
+          2,
+          this._ironIn,
+        );
+        this.rod(
+          Lighthouse.p(a, seg.innerPostRadius, y + 0.46),
+          Lighthouse.p(next.angleDeg, next.innerPostRadius, next.y + 0.46),
+          0.026,
+          2,
+          this._ironIn,
+        );
+        // Outer masonry wall handrail + iron wall brackets
+        const w0 = Lighthouse.p(a, seg.outerRailRadius, y + 0.95);
+        const w1 = Lighthouse.p(next.angleDeg, next.outerRailRadius, next.y + 0.95);
+        this.rod(w0, w1, 0.042, 2, this._darkWoodIn);
+        if (i % 2 === 0 && y > 0.4) {
+          this.rod(w0, Lighthouse.p(a, Lighthouse.R_IN, y + 0.95), 0.032, 2, this._ironIn);
+        }
       }
-      t += dt;
     }
+
+    // Warm brass wall sconce lanterns along the spiral staircase shaft
+    const sconceGlassMat = new THREE.MeshBasicMaterial({ color: 0xffd28c });
+    for (const st of [150, 510, 870]) {
+      const sa = wrapDeg(Lighthouse.stairAngle(st) - 24);
+      const sy = Lighthouse.stairY(st) + 1.85;
+      const inward = MeshBuilder.radial(sa).negate();
+      const sPos = Lighthouse.p(sa, Lighthouse.R_IN - 0.16, sy);
+      this.rod(Lighthouse.p(sa, Lighthouse.R_IN - 0.01, sy - 0.14), sPos, 0.03, 2, this._ironIn);
+      this.batchBox(new THREE.Vector3(0.11, 0.03, 0.11), sPos.clone().add(new THREE.Vector3(0, 0.12, 0)), this._ironIn, 2);
+      const bulb = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.032, 0.14, 8), sconceGlassMat);
+      bulb.position.copy(sPos).add(new THREE.Vector3(0, 0.04, 0));
+      this.group.add(bulb);
+      if (st === 150 || st === 510) {
+        const sLight = new THREE.PointLight(0xffaa52, 2.3, 6.8, 1.45);
+        sLight.position.copy(sPos).addScaledVector(inward, 0.18);
+        this.group.add(sLight);
+      }
+    }
+
+    // Central stairwell supply hoist beam, pulley wheel, haulage line & suspended wicker basket (overhead y >= 11m)
+    this.batchBox(new THREE.Vector3(0.18, 0.22, 3.2), new THREE.Vector3(0, Lighthouse.TOP_Y - 0.55, 0), this._darkWoodIn, 2);
+    const hoistWheel = new THREE.Mesh(new THREE.TorusGeometry(0.2, 0.035, 6, 14), this._ironIn);
+    hoistWheel.position.set(0, Lighthouse.TOP_Y - 0.78, 0);
+    this.group.add(hoistWheel);
+    this.batchBox(new THREE.Vector3(0.025, 6.1, 0.025), new THREE.Vector3(0, Lighthouse.TOP_Y - 3.85, 0), this._sackIn, 2);
+    this.batchBox(new THREE.Vector3(0.48, 0.42, 0.48), new THREE.Vector3(0, Lighthouse.TOP_Y - 6.95, 0), this._sackIn, 2);
+    this.batchBox(new THREE.Vector3(0.52, 0.05, 0.52), new THREE.Vector3(0, Lighthouse.TOP_Y - 6.76, 0), this._darkWoodIn, 2);
 
     const guard: THREE.Vector3[] = [];
     for (let ag = Lighthouse.HOLE[0] + 68; ag <= Lighthouse.HOLE[1] + 0.01; ag += 7.5) {
@@ -385,10 +692,10 @@ export class Lighthouse extends RoomKit {
     for (let i = 0; i < guard.length; i++) {
       this.batchBox(new THREE.Vector3(0.035, 1.0, 0.035), guard[i].clone().add(new THREE.Vector3(0, 0.5, 0)), this._iron, 3);
       if (i > 0) {
-        this.rod(guard[i - 1].clone().add(new THREE.Vector3(0, 1, 0)), guard[i].clone().add(new THREE.Vector3(0, 1, 0)), 0.05, 3);
+        this.rod(guard[i - 1].clone().add(new THREE.Vector3(0, 1, 0)), guard[i].clone().add(new THREE.Vector3(0, 1, 0)), 0.05, 3, this._iron);
       }
     }
-    this.rod(radialGuard[0].clone().add(new THREE.Vector3(0, 1, 0)), radialGuard[1].clone().add(new THREE.Vector3(0, 1, 0)), 0.05, 3);
+    this.rod(radialGuard[0].clone().add(new THREE.Vector3(0, 1, 0)), radialGuard[1].clone().add(new THREE.Vector3(0, 1, 0)), 0.05, 3, this._iron);
   }
 
   private buildLanternRoom(): void {
@@ -404,7 +711,7 @@ export class Lighthouse extends RoomKit {
     this.glazingMat = new THREE.MeshStandardMaterial({
       color: new THREE.Color(0.12, 0.12, 0.13),
       transparent: true,
-      opacity: 0.35,
+      opacity: 0.32,
       roughness: 0.05,
       metalness: 0.4,
       side: THREE.DoubleSide,
@@ -441,11 +748,24 @@ export class Lighthouse extends RoomKit {
       const b = -180 + k * 22.5;
       if (Math.abs(wrapDeg(b - Lighthouse.GALLERY_DOOR)) < half + 1.0) continue;
       this.batchBox(
-        new THREE.Vector3(0.07, glassTop - baseTop, 0.07),
+        new THREE.Vector3(0.075, glassTop - baseTop, 0.075),
         Lighthouse.p(b, Lighthouse.LANTERN_R + 0.06, (baseTop + glassTop) * 0.5),
         this._iron,
         3,
       );
+      // Diagonal iron astragal lattice bars across upper glazing bay for authentic maritime silhouette
+      if (k % 2 === 0) {
+        const bNext = b + 22.5;
+        if (Math.abs(wrapDeg(bNext - Lighthouse.GALLERY_DOOR)) >= half + 1.0) {
+          this.rod(
+            Lighthouse.p(b, Lighthouse.LANTERN_R + 0.06, baseTop + 0.06),
+            Lighthouse.p(bNext, Lighthouse.LANTERN_R + 0.06, glassTop - 0.06),
+            0.034,
+            3,
+            this._iron,
+          );
+        }
+      }
     }
     for (const e of [d0, d1]) {
       this.batchBox(
@@ -457,11 +777,10 @@ export class Lighthouse extends RoomKit {
     }
     for (const y of [baseTop, (baseTop + glassTop) * 0.5, glassTop]) {
       for (let b = -180; b < 180; b += 15) {
-        this.rod(Lighthouse.p(b, Lighthouse.LANTERN_R + 0.07, y), Lighthouse.p(b + 15, Lighthouse.LANTERN_R + 0.07, y), 0.07, 3);
+        this.rod(Lighthouse.p(b, Lighthouse.LANTERN_R + 0.07, y), Lighthouse.p(b + 15, Lighthouse.LANTERN_R + 0.07, y), 0.07, 3, this._iron);
       }
     }
 
-    // Conical roof + vent ball
     const roof = new MeshBuilder(false);
     const apex = new THREE.Vector3(0, glassTop + 1.35, 0);
     for (let b2 = -180; b2 < 180; b2 += 15) {
@@ -480,23 +799,24 @@ export class Lighthouse extends RoomKit {
     }
     this.addBuilder(roof, this._iron, 1);
 
+    const cupolaNeck = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.38, 0.32, 12), this._iron);
+    cupolaNeck.position.copy(apex).add(new THREE.Vector3(0, 0.02, 0));
     const ball = new THREE.Mesh(new THREE.SphereGeometry(0.28, 12, 8), this._iron);
-    ball.position.copy(apex).add(new THREE.Vector3(0, 0.3, 0));
-    this.group.add(ball);
+    ball.position.copy(apex).add(new THREE.Vector3(0, 0.32, 0));
+    const spire = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.045, 0.95, 8), this.brassMat);
+    spire.position.copy(apex).add(new THREE.Vector3(0, 0.92, 0));
+    this.group.add(cupolaNeck, ball, spire);
 
-    // Central cast-iron pedestal (starts 2mm above floor)
     const ped = new MeshBuilder(true);
     ped.ringSector(0, 0.52, -180, 180, Lighthouse.TOP_Y + 0.002, Lighthouse.TOP_Y + 0.98, 24);
     this.addBuilder(ped, this._iron, 3);
 
-    // Hero Prop 1: Composite Fresnel Brass & Glass Optic Assembly
     const opticGroup = new THREE.Group();
     opticGroup.position.set(0, Lighthouse.TOP_Y + 0.98, 0);
     const baseRing = new THREE.Mesh(new THREE.CylinderGeometry(0.76, 0.72, 0.14, 24), this.brassMat);
     baseRing.position.y = 0.07;
     opticGroup.add(baseRing);
 
-    // Stepped concentric Fresnel glass rings via LatheGeometry
     const fresnelPts: THREE.Vector2[] = [
       new THREE.Vector2(0.56, 0.14),
       new THREE.Vector2(0.68, 0.2),
@@ -514,7 +834,6 @@ export class Lighthouse extends RoomKit {
     const fresnelMesh = new THREE.Mesh(fresnelGeom, this.glassMat);
     opticGroup.add(fresnelMesh);
 
-    // Brass vertical frame ribs & top ventilator hood
     for (let k = 0; k < 6; k++) {
       const a = (k * Math.PI * 2) / 6;
       const rib = new THREE.Mesh(new THREE.BoxGeometry(0.04, 1.46, 0.05), this.brassMat);
@@ -530,7 +849,6 @@ export class Lighthouse extends RoomKit {
     opticGroup.add(topHood);
     this.group.add(opticGroup);
 
-    // Hero Prop 2: Cleaning shelf, Brass Oil Can & Folded Rag (for task_oil & task_lens)
     const oilStand = new THREE.Group();
     oilStand.position.set(1.13, Lighthouse.TOP_Y + 0.002, 0.65);
     const standTop = new THREE.Mesh(new THREE.BoxGeometry(0.48, 0.05, 0.38), this._darkWood);
@@ -541,7 +859,6 @@ export class Lighthouse extends RoomKit {
       leg.position.set(lx, 0.425, lz);
       oilStand.add(leg);
     }
-    // Long-spout brass oil can
     const canBody = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.1, 0.16, 12), this.brassMat);
     canBody.position.set(-0.08, 0.955, 0);
     const canCone = new THREE.Mesh(new THREE.ConeGeometry(0.08, 0.09, 12), this.brassMat);
@@ -549,7 +866,6 @@ export class Lighthouse extends RoomKit {
     const canSpout = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.016, 0.22, 8), this.brassMat);
     canSpout.position.set(-0.18, 1.06, 0.04);
     canSpout.rotation.z = 0.85;
-    // Folded cleaning rag
     const rag = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.04, 0.16), this._sack);
     rag.position.set(0.12, 0.895, 0.02);
     rag.rotation.y = 0.3;
@@ -558,7 +874,6 @@ export class Lighthouse extends RoomKit {
     this.group.updateMatrixWorld(true);
     this.collision.addBox(new THREE.Vector3(0.48, 0.9, 0.38), new THREE.Vector3(0, 0.45, 0), oilStand.matrixWorld);
 
-    // Hero Prop 3: Cast-iron Clockwork Escapement Cabinet & Flywheel (task_clock)
     const clockGroup = new THREE.Group();
     clockGroup.position.set(-1.13, Lighthouse.TOP_Y + 0.002, 0.65);
     const cabinet = new THREE.Mesh(new THREE.BoxGeometry(0.5, 1.05, 0.42), this._iron);
@@ -583,7 +898,6 @@ export class Lighthouse extends RoomKit {
     this.group.updateMatrixWorld(true);
     this.collision.addBox(new THREE.Vector3(0.52, 1.1, 0.44), new THREE.Vector3(0, 0.55, 0), clockGroup.matrixWorld);
 
-    // Gallery railing
     const railRing: THREE.Vector3[] = [];
     for (let b3 = -180; b3 <= 180.01; b3 += 7.5) {
       railRing.push(Lighthouse.p(b3, Lighthouse.RAIL_R, Lighthouse.TOP_Y));
@@ -595,30 +909,31 @@ export class Lighthouse extends RoomKit {
       const c = -180 + k * 15;
       this.batchBox(new THREE.Vector3(0.06, 1.1, 0.06), Lighthouse.p(c, Lighthouse.RAIL_R, Lighthouse.TOP_Y + 0.55), this._iron, 1);
       for (const y of [0.5, 1.08]) {
-        this.rod(Lighthouse.p(c, Lighthouse.RAIL_R, Lighthouse.TOP_Y + y), Lighthouse.p(c + 15, Lighthouse.RAIL_R, Lighthouse.TOP_Y + y), 0.05, 1);
+        this.rod(Lighthouse.p(c, Lighthouse.RAIL_R, Lighthouse.TOP_Y + y), Lighthouse.p(c + 15, Lighthouse.RAIL_R, Lighthouse.TOP_Y + y), 0.05, 1, this._iron);
       }
     }
   }
 
   private buildDoors(): void {
-    const dh = Lighthouse.DOOR_H - 0.06;
-    const zf = Math.sqrt(Lighthouse.R_IN * Lighthouse.R_IN - 0.55 * 0.55);
+    const dh = Lighthouse.DOOR_H - 0.085;
+    const hingeY = Lighthouse.FLOOR_Y + 0.022;
+    const zf = Math.sqrt(Lighthouse.R_IN * Lighthouse.R_IN - 0.55 * 0.55) + 0.06;
     this.entranceDoor = this.makeDoor(
       'entrance_door',
       1.1,
       dh,
-      new THREE.Vector3(0.55, Lighthouse.FLOOR_Y, zf),
+      new THREE.Vector3(0.55, hingeY, zf),
       this.group,
       -100,
       Math.PI,
     );
 
-    const xs = Math.sqrt(Lighthouse.R_IN * Lighthouse.R_IN - 0.5 * 0.5);
+    const xs = Math.sqrt(Lighthouse.R_IN * Lighthouse.R_IN - 0.5 * 0.5) + 0.06;
     this.stairDoor = this.makeDoor(
       'stair_door',
       1.0,
       dh,
-      new THREE.Vector3(xs, Lighthouse.FLOOR_Y, 0.5),
+      new THREE.Vector3(xs, hingeY, 0.5),
       this.group,
       100,
       Math.PI / 2,
@@ -628,7 +943,7 @@ export class Lighthouse extends RoomKit {
       'bedroom_door',
       1.0,
       dh,
-      new THREE.Vector3(0.5, Lighthouse.FLOOR_Y, -xs),
+      new THREE.Vector3(0.5, hingeY, -xs),
       this.group,
       100,
       Math.PI,
@@ -637,7 +952,6 @@ export class Lighthouse extends RoomKit {
 
   private skinWall(size: THREE.Vector3, pos: THREE.Vector3, inside: THREE.Material, outside: THREE.Material, out: THREE.Vector3): void {
     this.solid(size, pos, inside, undefined, 2);
-    // Trim outer skin by 1cm vertically & along face edges so top/bottom/end caps never Z-fight inner masonry
     const skinSize = new THREE.Vector3(
       Math.max(0.04, size.x - (1 - Math.abs(out.x)) * 0.02),
       Math.max(0.04, size.y - 0.015),
@@ -650,87 +964,205 @@ export class Lighthouse extends RoomKit {
     const zBack = -6.35;
     const wh = 3.2;
     const wy = 2.6 - wh / 2;
-    // Non-overlapping corner bounds for side & back walls
-    this.skinWall(new THREE.Vector3(0.3, wh, 3.3), new THREE.Vector3(-1.45, wy, -4.45), this._plaster, this._whitewash, new THREE.Vector3(-1, 0, 0));
-    this.skinWall(new THREE.Vector3(0.3, wh, 3.3), new THREE.Vector3(1.45, wy, -4.45), this._plaster, this._whitewash, new THREE.Vector3(1, 0, 0));
-    this.skinWall(new THREE.Vector3(3.2, wh, 0.3), new THREE.Vector3(0, wy, zBack + 0.15), this._plaster, this._whitewash, new THREE.Vector3(0, 0, -1));
+    this.skinWall(new THREE.Vector3(0.3, wh, 3.3), new THREE.Vector3(-1.45, wy, -4.45), this._plasterIn, this._whitewash, new THREE.Vector3(-1, 0, 0));
+    this.skinWall(new THREE.Vector3(0.3, wh, 3.3), new THREE.Vector3(1.45, wy, -4.45), this._plasterIn, this._whitewash, new THREE.Vector3(1, 0, 0));
 
-    // Floor sits 4mm below tower ground FLOOR_Y and starts cleanly at z = -2.76
-    this.solid(new THREE.Vector3(2.6, 0.3, 3.4), new THREE.Vector3(0, Lighthouse.FLOOR_Y - 0.154, -4.48), this._wood);
-    this.batchBox(new THREE.Vector3(2.58, 0.1, 3.36), new THREE.Vector3(0, 2.46, -4.55), this._darkWood, 2);
+    // Back wall split cleanly around real cutout window opening: x in [0.13, 0.77], y in [1.30, 1.90]
+    this.skinWall(new THREE.Vector3(1.73, wh, 0.3), new THREE.Vector3(-0.735, wy, zBack + 0.1), this._plasterIn, this._whitewash, new THREE.Vector3(0, 0, -1));
+    this.skinWall(new THREE.Vector3(0.83, wh, 0.3), new THREE.Vector3(1.185, wy, zBack + 0.1), this._plasterIn, this._whitewash, new THREE.Vector3(0, 0, -1));
+    this.skinWall(new THREE.Vector3(0.64, 1.9, 0.3), new THREE.Vector3(0.45, 0.35, zBack + 0.1), this._plasterIn, this._whitewash, new THREE.Vector3(0, 0, -1));
+    this.skinWall(new THREE.Vector3(0.64, 0.7, 0.3), new THREE.Vector3(0.45, 2.25, zBack + 0.1), this._plasterIn, this._whitewash, new THREE.Vector3(0, 0, -1));
+
+    // Bedroom real cutout window frame, sill, mullions & transparent pane
+    this.batchBox(new THREE.Vector3(0.74, 0.06, 0.38), new THREE.Vector3(0.45, 1.28, zBack + 0.09), this._stoneIn, 2);
+    this.batchBox(new THREE.Vector3(0.74, 0.06, 0.38), new THREE.Vector3(0.45, 1.92, zBack + 0.09), this._stone, 1);
+    this.batchBox(new THREE.Vector3(0.035, 0.6, 0.05), new THREE.Vector3(0.45, 1.6, zBack + 0.08), this._darkWoodIn, 2);
+    this.batchBox(new THREE.Vector3(0.62, 0.035, 0.05), new THREE.Vector3(0.45, 1.6, zBack + 0.08), this._darkWoodIn, 2);
+    const bedPane = new THREE.Mesh(new THREE.PlaneGeometry(0.62, 0.58), this.windowPaneMat);
+    bedPane.position.set(0.45, 1.6, zBack + 0.08);
+    bedPane.castShadow = false;
+    this.group.add(bedPane);
+    const bedWinXf = this.group.matrixWorld.clone().multiply(new THREE.Matrix4().makeTranslation(0.45, 1.6, zBack + 0.08));
+    this.collision.addBox(new THREE.Vector3(0.66, 0.62, 0.25), new THREE.Vector3(0, 0, 0), bedWinXf, false);
+
+    this.solid(new THREE.Vector3(2.6, 0.3, 3.4), new THREE.Vector3(0, Lighthouse.FLOOR_Y - 0.156, -4.48), this._woodIn);
+    this.batchBox(new THREE.Vector3(2.58, 0.1, 3.36), new THREE.Vector3(0, 2.46, -4.55), this._darkWoodIn, 2);
     const tilt = -Math.atan(0.5 / 3.6);
     this.batchBox(new THREE.Vector3(3.5, 0.16, 3.75), new THREE.Vector3(0, 2.9, -4.75), this._darkWood, 1, new THREE.Matrix4().makeRotationX(tilt));
     for (const z of [-3.6, -4.6, -5.6]) {
-      this.batchBox(new THREE.Vector3(2.56, 0.14, 0.14), new THREE.Vector3(0, 2.34, z), this._darkWood, 2);
+      this.batchBox(new THREE.Vector3(2.56, 0.14, 0.14), new THREE.Vector3(0, 2.34, z), this._darkWoodIn, 2);
     }
 
-    // Bed, stove, table, chair, shelf, window (raised 3mm above floor)
-    this.solid(new THREE.Vector3(0.9, 0.42, 1.95), new THREE.Vector3(-0.83, 0.242, -5.0), this._darkWood);
-    this.batchBox(new THREE.Vector3(0.82, 0.14, 1.85), new THREE.Vector3(-0.83, 0.525, -5.0), this._sack, 2);
-    this.batchBox(new THREE.Vector3(0.84, 0.06, 1.1), new THREE.Vector3(-0.83, 0.62, -4.6), this._plaster, 2);
-    this.batchBox(new THREE.Vector3(0.6, 0.12, 0.35), new THREE.Vector3(-0.83, 0.66, -5.75), this._plaster, 2);
-    this.batchBox(new THREE.Vector3(0.95, 0.8, 0.08), new THREE.Vector3(-0.83, 0.62, -5.99), this._darkWood, 2);
-
-    this.solid(new THREE.Vector3(0.6, 0.7, 0.55), new THREE.Vector3(0.9, 0.382, -5.75), this._iron);
-    this.batchBox(new THREE.Vector3(0.14, 1.8, 0.14), new THREE.Vector3(0.9, 1.62, -5.9), this._iron, 2);
-
-    this.solid(new THREE.Vector3(0.75, 0.05, 0.6), new THREE.Vector3(0.85, 0.75, -4.2), this._wood);
-    for (const dx of [-0.32, 0.32]) {
-      for (const dz of [-0.25, 0.25]) {
-        this.batchBox(new THREE.Vector3(0.05, 0.71, 0.05), new THREE.Vector3(0.85 + dx, 0.385, -4.2 + dz), this._darkWood, 2);
+    // Bedroom oak wainscoting paneling, dado rails & corner timber posts
+    for (const sx of [-1.27, 1.27]) {
+      this.batchBox(new THREE.Vector3(0.05, 0.88, 3.22), new THREE.Vector3(sx, 0.47, -4.45), this._darkWoodIn, 2);
+      this.batchBox(new THREE.Vector3(0.08, 0.06, 3.24), new THREE.Vector3(sx, 0.93, -4.45), this._darkWoodIn, 2);
+    }
+    this.batchBox(new THREE.Vector3(1.42, 0.88, 0.05), new THREE.Vector3(-0.58, 0.47, zBack + 0.27), this._darkWoodIn, 2);
+    this.batchBox(new THREE.Vector3(1.42, 0.06, 0.08), new THREE.Vector3(-0.58, 0.93, zBack + 0.27), this._darkWoodIn, 2);
+    this.batchBox(new THREE.Vector3(0.55, 0.88, 0.05), new THREE.Vector3(1.04, 0.47, zBack + 0.27), this._darkWoodIn, 2);
+    this.batchBox(new THREE.Vector3(0.55, 0.06, 0.08), new THREE.Vector3(1.04, 0.93, zBack + 0.27), this._darkWoodIn, 2);
+    for (const cx of [-1.24, 1.24]) {
+      for (const cz of [-2.88, -6.02]) {
+        this.batchBox(new THREE.Vector3(0.11, 2.45, 0.11), new THREE.Vector3(cx, 1.25, cz), this._darkWoodIn, 2);
       }
     }
-    this.solid(new THREE.Vector3(0.4, 0.05, 0.4), new THREE.Vector3(0.6, 0.46, -4.75), this._darkWood);
-    this.batchBox(new THREE.Vector3(0.4, 0.5, 0.05), new THREE.Vector3(0.6, 0.73, -4.95), this._darkWood, 2);
-    this.batchBox(new THREE.Vector3(0.25, 0.05, 1.2), new THREE.Vector3(1.17, 1.55, -4.4), this._wood, 2);
-    this.batchBox(new THREE.Vector3(0.12, 0.2, 0.12), new THREE.Vector3(1.17, 1.68, -4.0), this._iron, 2);
-    this.batchBox(new THREE.Vector3(0.1, 0.26, 0.18), new THREE.Vector3(1.17, 1.71, -4.5), this._sack, 2);
-    this.batchBox(new THREE.Vector3(0.5, 0.45, 0.04), new THREE.Vector3(0.45, 1.6, zBack + 0.33), this.windowInMat, 2);
-    this.batchBox(new THREE.Vector3(0.5, 0.45, 0.04), new THREE.Vector3(0.45, 1.6, zBack - 0.05), this.windowOutMat, 1);
 
-    const lamp = this.makeLampMesh(new THREE.Vector3(0.75, 0.88, -4.1));
-    this.group.add(lamp);
-    const l = new THREE.PointLight(0xffdca8, 1.6, 5.2, 1.4);
-    l.position.set(0.6, 1.5, -4.4);
-    this.group.add(l);
-    this.interiorLights.push(l);
+    // Bedstead frame, four corner bedposts, mattress & blanket
+    this.solid(new THREE.Vector3(0.9, 0.42, 1.95), new THREE.Vector3(-0.83, 0.242, -5.0), this._darkWoodIn);
+    for (const [bx, bz] of [[-1.25, -4.05], [-0.41, -4.05], [-1.25, -5.97], [-0.41, -5.97]]) {
+      this.batchBox(new THREE.Vector3(0.075, 0.72, 0.075), new THREE.Vector3(bx, 0.39, bz), this._darkWoodIn, 2);
+    }
+    this.batchBox(new THREE.Vector3(0.82, 0.14, 1.85), new THREE.Vector3(-0.83, 0.525, -5.0), this._sackIn, 2);
+    this.batchBox(new THREE.Vector3(0.84, 0.06, 1.1), new THREE.Vector3(-0.83, 0.62, -4.6), this._plasterIn, 2);
+    this.batchBox(new THREE.Vector3(0.6, 0.12, 0.35), new THREE.Vector3(-0.83, 0.66, -5.75), this._plasterIn, 2);
+    this.batchBox(new THREE.Vector3(0.95, 0.8, 0.08), new THREE.Vector3(-0.83, 0.62, -5.99), this._darkWoodIn, 2);
+
+    // Framed maritime sketch on left plaster wall above the bunk
+    this.batchBox(new THREE.Vector3(0.04, 0.46, 0.62), new THREE.Vector3(-1.28, 1.56, -4.85), this._darkWoodIn, 2);
+    this.batchBox(new THREE.Vector3(0.046, 0.38, 0.54), new THREE.Vector3(-1.275, 1.56, -4.85), this._plasterIn, 2);
+
+    // Cast-iron stove with slate hearth slab, firebox latch & flue collar
+    this.batchBox(new THREE.Vector3(0.84, 0.04, 0.82), new THREE.Vector3(0.88, Lighthouse.FLOOR_Y + 0.02, -5.68), this._flagsIn, 2);
+    this.solid(new THREE.Vector3(0.6, 0.7, 0.55), new THREE.Vector3(0.9, 0.382, -5.75), this._ironIn);
+    this.batchBox(new THREE.Vector3(0.32, 0.28, 0.04), new THREE.Vector3(0.9, 0.45, -5.46), this._ironIn, 2);
+    this.batchBox(new THREE.Vector3(0.14, 1.8, 0.14), new THREE.Vector3(0.9, 1.62, -5.9), this._ironIn, 2);
+    this.batchBox(new THREE.Vector3(0.24, 0.06, 0.24), new THREE.Vector3(0.9, 2.38, -5.9), this._ironIn, 2);
+
+    // Coal scuttle & iron poker beside cast-iron stove
+    this.batchBox(new THREE.Vector3(0.24, 0.28, 0.24), new THREE.Vector3(0.46, Lighthouse.FLOOR_Y + 0.14, -5.78), this._ironIn, 2);
+    this.batchBox(new THREE.Vector3(0.03, 0.54, 0.03), new THREE.Vector3(0.58, Lighthouse.FLOOR_Y + 0.28, -5.92), this._ironIn, 2);
+
+    // Braided wool rug & brass-strapped sea chest at foot of bunk
+    this.batchBox(new THREE.Vector3(0.95, 0.014, 1.45), new THREE.Vector3(0.08, Lighthouse.FLOOR_Y + 0.008, -4.65), this._sackIn, 2);
+    this.solid(new THREE.Vector3(0.76, 0.36, 0.42), new THREE.Vector3(-0.83, Lighthouse.FLOOR_Y + 0.182, -3.68), this._darkWoodIn);
+    this.batchBox(new THREE.Vector3(0.78, 0.04, 0.44), new THREE.Vector3(-0.83, Lighthouse.FLOOR_Y + 0.35, -3.68), this._ironIn, 2);
+
+    // Oak bedside washstand with ceramic bowl, water pitcher & candlestick
+    this.solid(new THREE.Vector3(0.42, 0.68, 0.42), new THREE.Vector3(-0.18, Lighthouse.FLOOR_Y + 0.34, -5.85), this._darkWoodIn);
+    const basin = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.09, 0.08, 12), this._plasterIn);
+    basin.position.set(-0.22, Lighthouse.FLOOR_Y + 0.72, -5.84);
+    const candle = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.025, 0.11, 8), this.brassMat);
+    candle.position.set(-0.04, Lighthouse.FLOOR_Y + 0.735, -5.88);
+    this.group.add(basin, candle);
+
+    this.solid(new THREE.Vector3(0.75, 0.05, 0.6), new THREE.Vector3(0.85, 0.75, -4.2), this._woodIn);
+    for (const dx of [-0.32, 0.32]) {
+      for (const dz of [-0.25, 0.25]) {
+        this.batchBox(new THREE.Vector3(0.05, 0.71, 0.05), new THREE.Vector3(0.85 + dx, 0.385, -4.2 + dz), this._darkWoodIn, 2);
+      }
+    }
+    this.solid(new THREE.Vector3(0.4, 0.05, 0.4), new THREE.Vector3(0.6, 0.46, -4.75), this._darkWoodIn);
+    for (const dx of [-0.16, 0.16]) {
+      for (const dz of [-0.16, 0.16]) {
+        this.batchBox(new THREE.Vector3(0.045, 0.41, 0.045), new THREE.Vector3(0.6 + dx, 0.235, -4.75 + dz), this._darkWoodIn, 2);
+      }
+    }
+    this.batchBox(new THREE.Vector3(0.32, 0.035, 0.035), new THREE.Vector3(0.6, 0.16, -4.91), this._darkWoodIn, 2);
+    this.batchBox(new THREE.Vector3(0.035, 0.035, 0.32), new THREE.Vector3(0.44, 0.16, -4.75), this._darkWoodIn, 2);
+    this.batchBox(new THREE.Vector3(0.035, 0.035, 0.32), new THREE.Vector3(0.76, 0.16, -4.75), this._darkWoodIn, 2);
+    this.batchBox(new THREE.Vector3(0.4, 0.5, 0.05), new THREE.Vector3(0.6, 0.73, -4.95), this._darkWoodIn, 2);
+    this.batchBox(new THREE.Vector3(0.25, 0.05, 1.2), new THREE.Vector3(1.17, 1.55, -4.4), this._woodIn, 2);
+    this.batchBox(new THREE.Vector3(0.05, 0.14, 0.05), new THREE.Vector3(1.19, 1.46, -3.95), this._darkWoodIn, 2);
+    this.batchBox(new THREE.Vector3(0.05, 0.14, 0.05), new THREE.Vector3(1.19, 1.46, -4.85), this._darkWoodIn, 2);
+    this.batchBox(new THREE.Vector3(0.12, 0.2, 0.12), new THREE.Vector3(1.17, 1.68, -4.0), this._ironIn, 2);
+    this.batchBox(new THREE.Vector3(0.1, 0.26, 0.18), new THREE.Vector3(1.17, 1.71, -4.5), this._sackIn, 2);
+
+    // Real exterior overcast sky SpotLight shining through the cutout bedroom window
+    const winSpot = new THREE.SpotLight(0xd5dee8, 9.8, 9.2, 0.92, 0.6, 1.15);
+    winSpot.position.set(0.45, 1.72, zBack - 0.35);
+    const winTarget = new THREE.Object3D();
+    winTarget.position.set(-0.25, 0.28, -4.45);
+    this.group.add(winTarget);
+    winSpot.target = winTarget;
+    winSpot.castShadow = true;
+    winSpot.shadow.mapSize.set(512, 512);
+    winSpot.shadow.camera.near = 0.25;
+    winSpot.shadow.camera.far = 8.5;
+    winSpot.shadow.bias = -0.0006;
+    winSpot.shadow.normalBias = 0.01;
+    winSpot.shadow.autoUpdate = false;
+    winSpot.shadow.needsUpdate = true;
+    this.group.add(winSpot);
+    this.windowSpotLights.push({ light: winSpot, baseIntensity: 9.8 });
   }
 
   private buildShed(): void {
     const wh = 3.8;
     const wy = 2.8 - wh / 2;
-    // Non-overlapping corner walls around shed perimeter
-    this.skinWall(new THREE.Vector3(3.34, wh, 0.4), new THREE.Vector3(4.43, wy, 1.75), this._stone, this._whitewash, new THREE.Vector3(0, 0, 1));
-    this.skinWall(new THREE.Vector3(0.4, wh, 8.55), new THREE.Vector3(6.3, wy, -2.325), this._stone, this._whitewash, new THREE.Vector3(1, 0, 0));
-    this.skinWall(new THREE.Vector3(3.4, wh, 0.4), new THREE.Vector3(4.4, wy, -6.4), this._stone, this._whitewash, new THREE.Vector3(0, 0, -1));
-    this.skinWall(new THREE.Vector3(0.4, wh, 3.65), new THREE.Vector3(2.5, wy, -4.375), this._stone, this._whitewash, new THREE.Vector3(-1, 0, 0));
+    this.skinWall(new THREE.Vector3(2.85, wh, 0.4), new THREE.Vector3(4.675, wy, 1.75), this._stoneIn, this._whitewash, new THREE.Vector3(0, 0, 1));
+    this.skinWall(new THREE.Vector3(3.4, wh, 0.4), new THREE.Vector3(4.4, wy, -6.4), this._stoneIn, this._whitewash, new THREE.Vector3(0, 0, -1));
+    this.skinWall(new THREE.Vector3(0.4, wh, 3.55), new THREE.Vector3(2.5, wy, -4.425), this._stoneIn, this._whitewash, new THREE.Vector3(-1, 0, 0));
+
+    // East shed wall split cleanly around real cutout window: z in [-1.58, -0.82], y in [1.56, 2.12]
+    this.skinWall(new THREE.Vector3(0.4, wh, 2.77), new THREE.Vector3(6.3, wy, 0.565), this._stoneIn, this._whitewash, new THREE.Vector3(1, 0, 0));
+    this.skinWall(new THREE.Vector3(0.4, wh, 5.02), new THREE.Vector3(6.3, wy, -4.09), this._stoneIn, this._whitewash, new THREE.Vector3(1, 0, 0));
+    this.skinWall(new THREE.Vector3(0.4, 2.56, 0.76), new THREE.Vector3(6.3, 0.28, -1.2), this._stoneIn, this._whitewash, new THREE.Vector3(1, 0, 0));
+    this.skinWall(new THREE.Vector3(0.4, 0.68, 0.76), new THREE.Vector3(6.3, 2.46, -1.2), this._stoneIn, this._whitewash, new THREE.Vector3(1, 0, 0));
+
+    // Shed real cutout window sill, mullions & transparent pane
+    this.batchBox(new THREE.Vector3(0.48, 0.06, 0.84), new THREE.Vector3(6.31, 1.54, -1.2), this._stoneIn, 2);
+    this.batchBox(new THREE.Vector3(0.48, 0.06, 0.84), new THREE.Vector3(6.31, 2.14, -1.2), this._stone, 1);
+    this.batchBox(new THREE.Vector3(0.05, 0.56, 0.035), new THREE.Vector3(6.31, 1.84, -1.2), this._darkWoodIn, 2);
+    this.batchBox(new THREE.Vector3(0.05, 0.035, 0.74), new THREE.Vector3(6.31, 1.84, -1.2), this._darkWoodIn, 2);
+    const shedPane = new THREE.Mesh(new THREE.PlaneGeometry(0.74, 0.54), this.windowPaneMat);
+    shedPane.position.set(6.31, 1.84, -1.2);
+    shedPane.rotation.y = Math.PI / 2;
+    shedPane.castShadow = false;
+    this.group.add(shedPane);
+    const shedWinXf = this.group.matrixWorld.clone().multiply(new THREE.Matrix4().makeTranslation(6.31, 1.84, -1.2));
+    this.collision.addBox(new THREE.Vector3(0.25, 0.58, 0.78), new THREE.Vector3(0, 0, 0), shedWinXf, false);
+
+    // Real sky light entering through shed window
+    const shedSpot = new THREE.SpotLight(0xd5dee8, 8.8, 8.6, 0.92, 0.6, 1.15);
+    shedSpot.position.set(6.85, 2.02, -1.2);
+    const shedTarget = new THREE.Object3D();
+    shedTarget.position.set(4.35, 0.25, -1.35);
+    this.group.add(shedTarget);
+    shedSpot.target = shedTarget;
+    shedSpot.castShadow = true;
+    shedSpot.shadow.mapSize.set(512, 512);
+    shedSpot.shadow.camera.near = 0.25;
+    shedSpot.shadow.camera.far = 8.2;
+    shedSpot.shadow.bias = -0.0006;
+    shedSpot.shadow.normalBias = 0.01;
+    shedSpot.shadow.autoUpdate = false;
+    shedSpot.shadow.needsUpdate = true;
+    this.group.add(shedSpot);
+    this.windowSpotLights.push({ light: shedSpot, baseIntensity: 8.8 });
 
     const tilt = -Math.atan(0.45 / 3.9);
-    // Raise sloped roof 6cm above flat ceiling so they never intersect
     this.batchBox(new THREE.Vector3(4.1, 0.16, 9.0), new THREE.Vector3(4.75, 3.22, -2.33), this._darkWood, 1, new THREE.Matrix4().makeRotationZ(-tilt));
-    this.batchBox(new THREE.Vector3(3.36, 0.1, 7.72), new THREE.Vector3(4.42, 2.82, -2.33), this._darkWood, 2);
+    this.batchBox(new THREE.Vector3(3.36, 0.1, 7.72), new THREE.Vector3(4.42, 2.82, -2.33), this._darkWoodIn, 2);
+    // Shed exposed roof rafters & wall knee braces
+    for (const rz of [0.8, -0.8, -2.4, -4.0, -5.5]) {
+      this.batchBox(new THREE.Vector3(3.34, 0.16, 0.14), new THREE.Vector3(4.42, 2.7, rz), this._darkWoodIn, 2);
+      this.batchBox(new THREE.Vector3(0.14, 0.26, 0.14), new THREE.Vector3(6.0, 2.52, rz), this._darkWoodIn, 2);
+    }
 
-    // Non-overlapping shed floor slabs sitting 4mm below tower FLOOR_Y
-    const fy = Lighthouse.FLOOR_Y - 0.154;
-    this.solid(new THREE.Vector3(3.34, 0.3, 2.15), new THREE.Vector3(4.43, fy, 0.475), this._flags);
-    this.solid(new THREE.Vector3(3.34, 0.3, 1.8), new THREE.Vector3(4.43, fy, -5.3), this._flags);
-    this.solid(new THREE.Vector3(0.99, 0.3, 3.8), new THREE.Vector3(3.255, fy, -2.5), this._flags);
-    this.solid(new THREE.Vector3(1.24, 0.3, 3.8), new THREE.Vector3(5.48, fy, -2.5), this._flags);
+    const fy = Lighthouse.FLOOR_Y - 0.156;
+    this.solid(new THREE.Vector3(3.34, 0.3, 2.15), new THREE.Vector3(4.43, fy, 0.475), this._flagsIn);
+    this.solid(new THREE.Vector3(3.34, 0.3, 1.8), new THREE.Vector3(4.43, fy, -5.3), this._flagsIn);
+    this.solid(new THREE.Vector3(0.99, 0.3, 3.8), new THREE.Vector3(3.255, fy, -2.5), this._flagsIn);
+    this.solid(new THREE.Vector3(1.24, 0.3, 3.8), new THREE.Vector3(5.48, fy, -2.5), this._flagsIn);
 
-    // Stone benches inset 5mm from walls & floor to stop Z-fighting
-    this.solid(new THREE.Vector3(1.22, 0.896, 7.7), new THREE.Vector3(5.475, Lighthouse.FLOOR_Y + 0.452, -2.325), this._stone);
-    this.solid(new THREE.Vector3(1.08, 0.896, 0.93), new THREE.Vector3(4.3, Lighthouse.FLOOR_Y + 0.452, 1.075), this._stone);
-    this.solid(new THREE.Vector3(1.02, 0.896, 5.56), new THREE.Vector3(3.225, Lighthouse.FLOOR_Y + 0.452, -3.4), this._stone);
-    this.solid(new THREE.Vector3(1.08, 0.896, 1.76), new THREE.Vector3(4.3, Lighthouse.FLOOR_Y + 0.452, -5.3), this._stone);
+    this.solid(new THREE.Vector3(1.22, 0.896, 7.7), new THREE.Vector3(5.475, Lighthouse.FLOOR_Y + 0.452, -2.325), this._stoneIn);
+    this.solid(new THREE.Vector3(1.08, 0.896, 0.93), new THREE.Vector3(4.3, Lighthouse.FLOOR_Y + 0.452, 1.075), this._stoneIn);
+    this.solid(new THREE.Vector3(1.02, 0.896, 3.16), new THREE.Vector3(3.23, Lighthouse.FLOOR_Y + 0.452, -4.58), this._stoneIn);
+    this.solid(new THREE.Vector3(1.08, 0.896, 1.76), new THREE.Vector3(4.3, Lighthouse.FLOOR_Y + 0.452, -5.3), this._stoneIn);
 
-    const canGeom = new THREE.CylinderGeometry(0.17, 0.17, 0.5, 10);
+    const canGeom = new THREE.CylinderGeometry(0.17, 0.17, 0.5, 12);
+    const canCapGeom = new THREE.CylinderGeometry(0.04, 0.04, 0.06, 8);
     for (let i = 0; i < 9; i++) {
       const z = 1.0 - i * 0.85;
-      this.batch(canGeom, new THREE.Matrix4().makeTranslation(5.35 + (i % 2) * 0.35, Lighthouse.FLOOR_Y + 1.155, z), this._iron, 2);
+      const cx = 5.35 + (i % 2) * 0.35;
+      this.batch(canGeom, new THREE.Matrix4().makeTranslation(cx, Lighthouse.FLOOR_Y + 1.155, z), this._ironIn, 2);
+      this.batch(canCapGeom, new THREE.Matrix4().makeTranslation(cx, Lighthouse.FLOOR_Y + 1.43, z), this.brassMat, 2);
+      this.batchBox(new THREE.Vector3(0.38, 0.04, 0.1), new THREE.Vector3(cx, Lighthouse.FLOOR_Y + 0.91, z), this._darkWoodIn, 2);
     }
     canGeom.dispose();
+    canCapGeom.dispose();
 
-    // Stairs down to underground store
     const top = new THREE.Vector3(Lighthouse.SHED_STAIR_X, Lighthouse.FLOOR_Y, Lighthouse.SHED_STAIR_TOP_Z);
     const bot = new THREE.Vector3(Lighthouse.SHED_STAIR_X, Lighthouse.STORE_FLOOR_Y, Lighthouse.SHED_STAIR_BOTTOM_Z);
     const n = 18;
@@ -738,9 +1170,16 @@ export class Lighthouse extends RoomKit {
       const s = (k + 0.5) / n;
       const y = top.y + (bot.y - top.y) * ((k + 1) / n) + ((top.y - bot.y) / n) * 0.75;
       const z = top.z + (bot.z - top.z) * s;
-      this.batchBox(new THREE.Vector3(Lighthouse.SHED_STAIR_W, 0.12, (top.z - bot.z) / n + 0.04), new THREE.Vector3(Lighthouse.SHED_STAIR_X, y - 0.06, z), this._wood, 2);
+      this.batchBox(new THREE.Vector3(Lighthouse.SHED_STAIR_W - 0.01, 0.12, (top.z - bot.z) / n + 0.04), new THREE.Vector3(Lighthouse.SHED_STAIR_X, y - 0.06, z), this._woodIn, 2);
     }
-    // Walkable ramp collider (non-occluding)
+    // Sloped oak handrail descending along the cellar stone stairwell
+    this.rod(
+      top.clone().add(new THREE.Vector3(-0.48, 0.92, 0.0)),
+      bot.clone().add(new THREE.Vector3(-0.48, 0.92, 0.0)),
+      0.045,
+      2,
+      this._darkWoodIn,
+    );
     const d = new THREE.Vector3().subVectors(bot, top);
     const dir = d.clone().normalize();
     const rampBasis = basisLookingAt(dir, new THREE.Vector3(0, 1, 0));
@@ -756,104 +1195,201 @@ export class Lighthouse extends RoomKit {
     this.solid(
       new THREE.Vector3(0.3, wallH, wz1 - wz0),
       new THREE.Vector3(Lighthouse.SHED_STAIR_X - Lighthouse.SHED_STAIR_W / 2 - 0.15, wallY, (wz0 + wz1) / 2),
-      this._stone,
+      this._stoneIn,
     );
     this.solid(
       new THREE.Vector3(0.3, wallH, wz1 - wz0),
       new THREE.Vector3(Lighthouse.SHED_STAIR_X + Lighthouse.SHED_STAIR_W / 2 + 0.15, wallY, (wz0 + wz1) / 2),
-      this._stone,
+      this._stoneIn,
     );
-    this.solid(new THREE.Vector3(Lighthouse.SHED_STAIR_W + 0.6, wallH, 0.3), new THREE.Vector3(Lighthouse.SHED_STAIR_X, wallY, wz1 + 0.15), this._stone);
+    this.solid(new THREE.Vector3(Lighthouse.SHED_STAIR_W + 0.6, wallH, 0.3), new THREE.Vector3(Lighthouse.SHED_STAIR_X, wallY, wz1 + 0.15), this._stoneIn);
     this.solid(
       new THREE.Vector3(Lighthouse.SHED_STAIR_W + 0.6, 0.3, wz1 - wz0 + 0.2),
       new THREE.Vector3(Lighthouse.SHED_STAIR_X, Lighthouse.STORE_FLOOR_Y - 0.152, (wz0 + wz1) / 2),
-      this._flags,
+      this._flagsIn,
     );
-
-    const winRot = new THREE.Matrix4().makeRotationY(Math.PI / 2);
-    this.batchBox(new THREE.Vector3(0.5, 0.35, 0.04), new THREE.Vector3(6.07, 2.1, -1.2), this.windowInMat, 2, winRot);
-    this.batchBox(new THREE.Vector3(0.5, 0.35, 0.04), new THREE.Vector3(6.55, 2.1, -1.2), this.windowOutMat, 1, winRot);
-
-    const l = new THREE.PointLight(0xffffff, 1.1, 4.5, 1.3);
-    l.position.set(4.3, 2.3, 0.2);
-    this.group.add(l);
-    this.interiorLights.push(l);
   }
 
   private buildGroundFloorProps(): void {
-    const bp = Lighthouse.p(130, 2.2, 0);
+    const bp = Lighthouse.p(158, 2.18, 0);
     const barrel = new THREE.CylinderGeometry(0.3, 0.3, 0.85, 12);
-    this.batch(barrel, new THREE.Matrix4().makeTranslation(bp.x, bp.y + 0.455, bp.z), this._darkWood, 2);
+    this.batch(barrel, new THREE.Matrix4().makeTranslation(bp.x, bp.y + 0.455, bp.z), this._darkWoodIn, 2);
     barrel.dispose();
+    const hoop = new THREE.CylinderGeometry(0.312, 0.312, 0.045, 12);
+    for (const hy of [0.16, 0.45, 0.74]) {
+      this.batch(hoop, new THREE.Matrix4().makeTranslation(bp.x, bp.y + hy, bp.z), this._ironIn, 2);
+    }
+    hoop.dispose();
     const bXf = this.group.matrixWorld.clone().multiply(new THREE.Matrix4().makeTranslation(bp.x, bp.y + 0.455, bp.z));
     this.collision.addBox(new THREE.Vector3(0.6, 0.9, 0.6), new THREE.Vector3(0, 0, 0), bXf);
 
-    const cp = Lighthouse.p(150, 2.15, 0);
-    this.solid(new THREE.Vector3(0.6, 0.5, 0.5), cp.clone().add(new THREE.Vector3(0, 0.282, 0)), this._wood, new THREE.Matrix4().makeRotationY(degToRad(150)));
-    this.solid(new THREE.Vector3(0.45, 0.4, 0.4), cp.clone().add(new THREE.Vector3(0, 0.735, 0)), this._darkWood, new THREE.Matrix4().makeRotationY(degToRad(160)));
+    const cp = Lighthouse.p(112, 2.15, 0);
+    this.solid(new THREE.Vector3(0.6, 0.5, 0.5), cp.clone().add(new THREE.Vector3(0, 0.282, 0)), this._woodIn, new THREE.Matrix4().makeRotationY(degToRad(112)));
+    this.solid(new THREE.Vector3(0.45, 0.4, 0.4), cp.clone().add(new THREE.Vector3(0, 0.735, 0)), this._darkWoodIn, new THREE.Matrix4().makeRotationY(degToRad(122)));
 
-    // Move rope coils next to barrel at 112 deg so the path to the oil-store door (90 deg) is wide open
-    const rp = Lighthouse.p(112, 2.15, 0);
+    const rp = Lighthouse.p(138, 1.52, 0);
     const torus = new THREE.TorusGeometry(0.28, 0.1, 6, 12);
     const rx = new THREE.Matrix4().makeRotationX(Math.PI / 2);
-    this.batch(torus, new THREE.Matrix4().makeTranslation(rp.x, rp.y + 0.13, rp.z).multiply(rx), this._sack, 2);
-    this.batch(torus, new THREE.Matrix4().makeTranslation(rp.x, rp.y + 0.29, rp.z).multiply(rx), this._sack, 2);
+    this.batch(torus, new THREE.Matrix4().makeTranslation(rp.x, rp.y + 0.13, rp.z).multiply(rx), this._sackIn, 2);
+    this.batch(torus, new THREE.Matrix4().makeTranslation(rp.x, rp.y + 0.29, rp.z).multiply(rx), this._sackIn, 2);
     torus.dispose();
+
+    // Wall coat rack & peg rail with hanging oilskin greatcoat & sou'wester hat (+20 deg, clear of stairs)
+    const pegIn = MeshBuilder.radial(20).negate();
+    const pegBasis = basisLookingAt(pegIn);
+    this.batchBox(new THREE.Vector3(0.62, 0.08, 0.04), Lighthouse.p(20, Lighthouse.R_IN - 0.025, 1.58), this._darkWoodIn, 2, pegBasis);
+    for (const angOff of [-4, 0, 4]) {
+      this.batchBox(new THREE.Vector3(0.03, 0.05, 0.08), Lighthouse.p(20 + angOff, Lighthouse.R_IN - 0.06, 1.58), this._ironIn, 2, pegBasis);
+    }
+    this.batchBox(new THREE.Vector3(0.32, 0.76, 0.1), Lighthouse.p(16, Lighthouse.R_IN - 0.09, 1.15), this._sackIn, 2, pegBasis);
+    this.batchBox(new THREE.Vector3(0.24, 0.09, 0.24), Lighthouse.p(24, Lighthouse.R_IN - 0.11, 1.65), this._darkWoodIn, 2, pegBasis);
+
+    // Framed harbour chart on east lobby wall (+42 deg) & brass speaking tube beside stair door (+74 deg)
+    const chartIn = MeshBuilder.radial(42).negate();
+    const chartBasis = basisLookingAt(chartIn);
+    this.batchBox(new THREE.Vector3(0.58, 0.44, 0.04), Lighthouse.p(42, Lighthouse.R_IN - 0.025, 1.56), this._darkWoodIn, 2, chartBasis);
+    this.batchBox(new THREE.Vector3(0.5, 0.36, 0.046), Lighthouse.p(42, Lighthouse.R_IN - 0.028, 1.56), this._plasterIn, 2, chartBasis);
+    const tubePos = Lighthouse.p(74, Lighthouse.R_IN - 0.06, 1.48);
+    const tube = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.02, 1.2, 8), this.brassMat);
+    tube.position.set(tubePos.x, 1.25, tubePos.z);
+    const tubeHorn = new THREE.Mesh(new THREE.ConeGeometry(0.065, 0.12, 10), this.brassMat);
+    tubeHorn.position.set(tubePos.x, 1.85, tubePos.z);
+    this.group.add(tube, tubeHorn);
+
+    // Woven hearth rug in central flagstones (keeps center walkways clean and warm)
+    this.batchBox(new THREE.Vector3(1.55, 0.012, 2.05), new THREE.Vector3(0.05, Lighthouse.FLOOR_Y + 0.008, -0.25), this._sackIn, 2);
+
+    // Tall oak logbook & Admiralty archive bookcase along southeast wall (+136 deg, clear of spiral stair sweep & doorways)
+    const bookAng = 136;
+    const bookIn = MeshBuilder.radial(bookAng).negate();
+    const bookBasis = basisLookingAt(bookIn);
+    const bookPos = Lighthouse.p(bookAng, Lighthouse.R_IN - 0.32, Lighthouse.FLOOR_Y);
+    this.solid(new THREE.Vector3(0.88, 1.78, 0.34), bookPos.clone().add(new THREE.Vector3(0, 0.892, 0)), this._darkWoodIn, bookBasis);
+    for (const sy of [0.35, 0.78, 1.22, 1.62]) {
+      const shelfPos = Lighthouse.p(bookAng, Lighthouse.R_IN - 0.35, Lighthouse.FLOOR_Y + sy);
+      this.batchBox(new THREE.Vector3(0.8, 0.04, 0.3), shelfPos, this._woodIn, 2, bookBasis);
+      for (let bi = -3; bi <= 3; bi++) {
+        const bPos = shelfPos.clone().add(new THREE.Vector3(0, 0.11, 0)).addScaledVector(
+          new THREE.Vector3(-bookIn.z, 0, bookIn.x),
+          bi * 0.095,
+        );
+        const bH = 0.17 + ((Math.abs(bi) * 3 + Math.round(sy * 10)) % 3) * 0.03;
+        this.batchBox(new THREE.Vector3(0.065, bH, 0.18), bPos, bi % 2 === 0 ? this._sackIn : this._ironIn, 2, bookBasis);
+      }
+    }
+
+    // Watchman's oak chair tucked neatly beside Keeper's Log Desk (keeps bedroom doorway completely clear)
+    const chairPos = new THREE.Vector3(-1.62, Lighthouse.FLOOR_Y, -1.62);
+    const chairYaw = new THREE.Matrix4().makeRotationY(degToRad(-42));
+    this.solid(new THREE.Vector3(0.42, 0.05, 0.42), chairPos.clone().add(new THREE.Vector3(0, 0.46, 0)), this._darkWoodIn, chairYaw);
+    for (const [lx, lz] of [[-0.16, -0.16], [0.16, -0.16], [-0.16, 0.16], [0.16, 0.16]]) {
+      const legOff = new THREE.Vector3(lx, 0.23, lz).applyMatrix4(chairYaw);
+      this.batchBox(new THREE.Vector3(0.045, 0.46, 0.045), chairPos.clone().add(legOff), this._darkWoodIn, 2, chairYaw);
+    }
+    const backOff = new THREE.Vector3(0, 0.72, -0.18).applyMatrix4(chairYaw);
+    this.batchBox(new THREE.Vector3(0.42, 0.48, 0.05), chairPos.clone().add(backOff), this._darkWoodIn, 2, chairYaw);
   }
 
   private buildGroundRoutineProps(): void {
-    const wood = Tex.material(Tex.planks(), 'planks', 1.0, 0.75, 1.6);
-    const dark = Tex.material(Tex.planks(), 'planks', 1.0, 0.45, 1.6);
+    // 1. Entrance Oak Table: Standing Orders Broadsheet + Manual Unlit Warm Oil Lantern
+    const ordersGroup = new THREE.Group();
+    ordersGroup.position.set(Lighthouse.ORDERS_DESK_POS.x, Lighthouse.FLOOR_Y, Lighthouse.ORDERS_DESK_POS.z);
+    ordersGroup.rotation.y = Lighthouse.ORDERS_DESK_YAW;
 
-    // 1. Phonograph Table & Edison Wax Cylinder Phonograph (placed cleanly at 44 deg, clear of shed & entrance doors)
-    const phonoGroup = new THREE.Group();
-    phonoGroup.position.set(Lighthouse.PHONOGRAPH_POS.x, Lighthouse.FLOOR_Y, Lighthouse.PHONOGRAPH_POS.z);
-    phonoGroup.rotation.y = Lighthouse.PHONOGRAPH_YAW;
-
-    const addPhonoBox = (size: [number, number, number], pos: [number, number, number], mat: THREE.Material) => {
+    const addOrdersBox = (
+      size: [number, number, number],
+      pos: [number, number, number],
+      mat: THREE.Material,
+      rotY = 0,
+      rotX = 0,
+    ) => {
       const m = new THREE.Mesh(new THREE.BoxGeometry(size[0], size[1], size[2]), mat);
       m.position.set(pos[0], pos[1], pos[2]);
+      m.rotation.set(rotX, rotY, 0);
       m.castShadow = true;
       m.receiveShadow = true;
-      phonoGroup.add(m);
+      ordersGroup.add(m);
     };
-    addPhonoBox([0.84, 0.06, 0.56], [0, 0.75, 0], wood);
-    for (const [lx, lz] of [[-0.35, -0.21], [0.35, -0.21], [-0.35, 0.21], [0.35, 0.21]]) {
-      addPhonoBox([0.055, 0.72, 0.055], [lx, 0.362, lz], dark);
+    addOrdersBox([0.92, 0.06, 0.64], [0, 0.75, 0], this._woodIn);
+    for (const [lx, lz] of [[-0.39, -0.25], [0.39, -0.25], [-0.39, 0.25], [0.39, 0.25]]) {
+      addOrdersBox([0.055, 0.72, 0.055], [lx, 0.362, lz], this._darkWoodIn);
     }
-    // Mahogany phonograph chassis
-    addPhonoBox([0.42, 0.15, 0.28], [0, 0.855, 0], dark);
-    addPhonoBox([0.36, 0.02, 0.22], [0, 0.94, 0], this._iron);
-    // Spinning brass mandrel & dark wax cylinder
-    const mandrel = new THREE.Group();
-    mandrel.position.set(-0.04, 1.02, 0);
-    const cylMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.055, 0.18, 16), this._iron);
-    cylMesh.rotation.z = Math.PI / 2;
-    const brassEnd = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, 0.02, 12), this.brassMat);
-    brassEnd.rotation.z = Math.PI / 2;
-    brassEnd.position.x = -0.1;
-    mandrel.add(cylMesh, brassEnd);
-    this.phonographMandrel = mandrel;
-    phonoGroup.add(mandrel);
 
-    // Flared Phonograph Horn (LatheGeometry pointing toward center of tower)
-    const hornPts = [
-      new THREE.Vector2(0.018, 0.0),
-      new THREE.Vector2(0.03, 0.14),
-      new THREE.Vector2(0.06, 0.28),
-      new THREE.Vector2(0.14, 0.42),
-      new THREE.Vector2(0.2, 0.48),
-    ];
-    const hornGeom = new THREE.LatheGeometry(hornPts, 16);
-    const horn = new THREE.Mesh(hornGeom, this.brassMat);
-    horn.position.set(0.06, 1.11, -0.02);
-    horn.rotation.x = -Math.PI / 2.35;
-    horn.rotation.z = -0.22;
-    phonoGroup.add(horn);
+    // Large official broadsheet work document on the left/center side of the entrance table
+    const sheetMat = new THREE.MeshStandardMaterial({
+      map: this.makeOrdersSheetTexture(),
+      roughness: 0.9,
+      metalness: 0.0,
+    });
+    const sheet = new THREE.Mesh(new THREE.BoxGeometry(0.54, 0.012, 0.42), sheetMat);
+    sheet.position.set(-0.14, 0.788, 0.02);
+    sheet.rotation.y = 0.06;
+    sheet.castShadow = true;
+    sheet.receiveShadow = true;
+    ordersGroup.add(sheet);
 
-    this.group.add(phonoGroup);
+    const roll = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.015, 0.53, 10), this._plasterIn);
+    roll.rotation.z = Math.PI / 2;
+    roll.rotation.y = 0.06;
+    roll.position.set(-0.15, 0.798, -0.185);
+    ordersGroup.add(roll);
+
+    const weight = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.038, 0.032, 12), this.brassMat);
+    weight.position.set(0.08, 0.806, -0.12);
+    weight.castShadow = true;
+    ordersGroup.add(weight);
+
+    // Antique Oil Lantern on the right edge of the entrance table (starts OFF; player lights it manually!)
+    const lanternMount = new THREE.Group();
+    lanternMount.position.set(0.3, 0.782, 0.08);
+    ordersGroup.add(lanternMount);
+
+    const lBase = new THREE.Mesh(new THREE.CylinderGeometry(0.075, 0.095, 0.05, 12), this.brassMat);
+    lBase.position.y = 0.025;
+    lBase.castShadow = true;
+    this.tableLanternGlassMat = new THREE.MeshStandardMaterial({
+      color: new THREE.Color(0x28241e),
+      emissive: new THREE.Color(0xff9b3d),
+      emissiveIntensity: 0,
+      roughness: 0.18,
+      metalness: 0.1,
+    });
+    const lGlobe = new THREE.Mesh(new THREE.CylinderGeometry(0.058, 0.064, 0.14, 12), this.tableLanternGlassMat);
+    lGlobe.position.y = 0.12;
+    const lCap = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.078, 0.05, 12), this.brassMat);
+    lCap.position.y = 0.215;
+    const lRing = new THREE.Mesh(new THREE.TorusGeometry(0.024, 0.006, 6, 12), this.brassMat);
+    lRing.position.y = 0.255;
+    lanternMount.add(lBase, lGlobe, lCap, lRing);
+
+    for (let k = 0; k < 4; k++) {
+      const a = (k * Math.PI) / 2 + Math.PI / 4;
+      const strut = new THREE.Mesh(new THREE.BoxGeometry(0.01, 0.16, 0.01), this._ironIn);
+      strut.position.set(Math.cos(a) * 0.068, 0.12, Math.sin(a) * 0.068);
+      lanternMount.add(strut);
+    }
+
+    // Keep PointLight permanently visible and toggle intensity only to prevent GLSL shader recompiles
+    this.tableLanternLight = new THREE.PointLight(0xffa952, 0, 11.5, 1.25);
+    this.tableLanternLight.position.set(0, 0.22, 0);
+    this.tableLanternLight.visible = true;
+    lanternMount.add(this.tableLanternLight);
+
+    const lanternAnchor = new THREE.Object3D();
+    lanternAnchor.position.set(0, 0.16, 0);
+    lanternMount.add(lanternAnchor);
+
+    this.group.add(ordersGroup);
     this.group.updateMatrixWorld(true);
-    this.collision.addBox(new THREE.Vector3(0.84, 0.8, 0.56), new THREE.Vector3(0, 0.4, 0), phonoGroup.matrixWorld);
+    this.collision.addBox(new THREE.Vector3(0.92, 0.8, 0.64), new THREE.Vector3(0, 0.4, 0), ordersGroup.matrixWorld);
+
+    this.collision.addInteractable({
+      id: 'table_lantern',
+      object3D: lanternAnchor,
+      boxSize: new THREE.Vector3(0.42, 0.56, 0.42),
+      getPrompt: () => (this.tableLanternLit ? 'Extinguish table lantern' : 'Light table lantern'),
+      interact: () => this.toggleTableLantern(),
+    });
 
     // 2. Keeper's Log Desk (tucked cleanly to the left of bedroom door)
     const deskGroup = new THREE.Group();
@@ -867,25 +1403,79 @@ export class Lighthouse extends RoomKit {
       m.receiveShadow = true;
       deskGroup.add(m);
     };
-    addDeskBox([0.82, 0.06, 0.5], [0, 0.75, 0], wood);
+    addDeskBox([0.82, 0.06, 0.5], [0, 0.75, 0], this._woodIn);
     for (const [lx, lz] of [[-0.34, -0.19], [0.34, -0.19], [-0.34, 0.19], [0.34, 0.19]]) {
-      addDeskBox([0.055, 0.72, 0.055], [lx, 0.362, lz], dark);
+      addDeskBox([0.055, 0.72, 0.055], [lx, 0.362, lz], this._darkWoodIn);
     }
-    // Open leather-bound Logbook + cream pages + brass inkwell + Code Book
-    addDeskBox([0.36, 0.025, 0.25], [-0.12, 0.793, 0.02], dark, 0.08);
-    addDeskBox([0.16, 0.015, 0.22], [-0.21, 0.812, 0.02], this._plaster, 0.08);
-    addDeskBox([0.16, 0.015, 0.22], [-0.03, 0.812, 0.02], this._plaster, 0.08);
+    addDeskBox([0.36, 0.025, 0.25], [-0.12, 0.793, 0.02], this._darkWoodIn, 0.08);
+    addDeskBox([0.16, 0.015, 0.22], [-0.21, 0.812, 0.02], this._plasterIn, 0.08);
+    addDeskBox([0.16, 0.015, 0.22], [-0.03, 0.812, 0.02], this._plasterIn, 0.08);
     const inkwell = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.038, 0.045, 10), this.brassMat);
     inkwell.position.set(0.18, 0.805, -0.1);
     deskGroup.add(inkwell);
-    addDeskBox([0.2, 0.04, 0.15], [0.22, 0.8, 0.1], this._sack, -0.15);
-    // Oil lamp on log desk
-    const deskLamp = this.makeLampMesh(new THREE.Vector3(0.28, 0.9, -0.12));
-    deskGroup.add(deskLamp);
+    addDeskBox([0.2, 0.04, 0.15], [0.22, 0.8, 0.1], this._sackIn, -0.15);
 
     this.group.add(deskGroup);
     this.group.updateMatrixWorld(true);
     this.collision.addBox(new THREE.Vector3(0.82, 0.8, 0.5), new THREE.Vector3(0, 0.4, 0), deskGroup.matrixWorld);
+  }
+
+  private buildBarometer(): void {
+    const pos = Lighthouse.BAROMETER_POS;
+    const inward = MeshBuilder.radial(66).negate();
+    const basis = basisLookingAt(inward);
+
+    const baroGroup = new THREE.Group();
+    baroGroup.position.copy(pos);
+    baroGroup.quaternion.setFromRotationMatrix(basis);
+
+    const mount = new THREE.Mesh(new THREE.CylinderGeometry(0.17, 0.18, 0.03, 18), this._darkWoodIn);
+    mount.rotation.x = Math.PI / 2;
+    mount.position.z = -0.015;
+    baroGroup.add(mount);
+
+    const bezel = new THREE.Mesh(new THREE.CylinderGeometry(0.135, 0.145, 0.045, 18), this.brassMat);
+    bezel.rotation.x = Math.PI / 2;
+    bezel.position.z = -0.045;
+    baroGroup.add(bezel);
+
+    const dial = new THREE.Mesh(
+      new THREE.CircleGeometry(0.122, 20),
+      new THREE.MeshStandardMaterial({ map: this.makeBarometerDialTexture(), roughness: 0.75 }),
+    );
+    dial.rotation.y = Math.PI;
+    dial.position.z = -0.069;
+    baroGroup.add(dial);
+
+    this.barometerNeedle = new THREE.Group();
+    this.barometerNeedle.position.z = -0.072;
+    const hand = new THREE.Mesh(new THREE.BoxGeometry(0.008, 0.09, 0.006), this._iron);
+    hand.position.y = 0.032;
+    this.barometerNeedle.add(hand);
+    baroGroup.add(this.barometerNeedle);
+
+    this.group.add(baroGroup);
+  }
+
+  public setBarometerPressure(mb: number): void {
+    if (!this.barometerNeedle) return;
+    // Map 960..1030 mb to -125..+125 deg on the dial
+    const norm = Math.max(0, Math.min(1, (mb - 960) / 70));
+    this.barometerNeedle.rotation.z = degToRad((norm - 0.5) * 240);
+  }
+
+  public toggleTableLantern(forceState?: boolean): void {
+    this.tableLanternLit = forceState !== undefined ? forceState : !this.tableLanternLit;
+    if (this.tableLanternLight) {
+      this.tableLanternLight.intensity = this.tableLanternLit ? 7.8 : 0;
+    }
+    if (this.tableLanternGlassMat) {
+      this.tableLanternGlassMat.emissiveIntensity = this.tableLanternLit ? 2.1 : 0.0;
+      this.tableLanternGlassMat.color.setHex(this.tableLanternLit ? 0xffe4b8 : 0x28241e);
+    }
+    if (forceState === undefined) {
+      void AudioEngine.play('rag', -10);
+    }
   }
 
   private buildWetFootprints(): void {
@@ -917,33 +1507,70 @@ export class Lighthouse extends RoomKit {
     this.wetPrintsGroup.visible = day >= 2;
   }
 
-  public setPhonographPlaying(playing: boolean): void {
-    this.phonographPlaying = playing;
+  private makeOrdersSheetTexture(): THREE.CanvasTexture {
+    const canvas = document.createElement('canvas');
+    canvas.width = 256;
+    canvas.height = 192;
+    const ctx = canvas.getContext('2d');
+    if (ctx) {
+      ctx.fillStyle = '#ddd6c7';
+      ctx.fillRect(0, 0, 256, 192);
+      ctx.strokeStyle = '#3b3730';
+      ctx.lineWidth = 3;
+      ctx.strokeRect(8, 8, 240, 176);
+      ctx.lineWidth = 1;
+      ctx.strokeRect(13, 13, 230, 166);
+      ctx.fillStyle = '#1b1916';
+      ctx.fillRect(48, 24, 160, 8);
+      ctx.fillStyle = '#4a453d';
+      ctx.fillRect(74, 38, 108, 4);
+      ctx.fillStyle = '#2d2a24';
+      for (let y = 54; y < 164; y += 11) {
+        const w = y % 33 === 0 ? 140 : 196;
+        ctx.fillRect(26, y, w, 3);
+      }
+      ctx.beginPath();
+      ctx.arc(212, 148, 14, 0, Math.PI * 2);
+      ctx.fillStyle = '#4a231c';
+      ctx.fill();
+    }
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.needsUpdate = true;
+    return tex;
+  }
+
+  private makeBarometerDialTexture(): THREE.CanvasTexture {
+    const canvas = document.createElement('canvas');
+    canvas.width = 128;
+    canvas.height = 128;
+    const ctx = canvas.getContext('2d');
+    if (ctx) {
+      ctx.fillStyle = '#e5ded0';
+      ctx.beginPath();
+      ctx.arc(64, 64, 62, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#25211b';
+      ctx.lineWidth = 2;
+      for (let i = 0; i <= 16; i++) {
+        const ang = ((-120 + i * 15) * Math.PI) / 180 - Math.PI / 2;
+        const r0 = i % 4 === 0 ? 40 : 46;
+        ctx.beginPath();
+        ctx.moveTo(64 + Math.cos(ang) * r0, 64 + Math.sin(ang) * r0);
+        ctx.lineTo(64 + Math.cos(ang) * 54, 64 + Math.sin(ang) * 54);
+        ctx.stroke();
+      }
+      ctx.fillStyle = '#25211b';
+      ctx.fillRect(46, 86, 36, 4);
+    }
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.needsUpdate = true;
+    return tex;
   }
 
   public setClockworkSpinning(spinning: boolean): void {
     this.clockworkSpinning = spinning;
-  }
-
-  private buildInteriorLights(): void {
-    for (const p of [new THREE.Vector3(0, 2.8, 0.3), new THREE.Vector3(0, 8.5, 0), new THREE.Vector3(0, 14.0, 0)]) {
-      const l = new THREE.PointLight(0xffffff, 4.6, 11.0, 1.0);
-      l.position.copy(p);
-      this.group.add(l);
-      this.interiorLights.push(l);
-    }
-    const lamp = this.makeLampMesh(new THREE.Vector3(0, 2.95, 0.3));
-    this.group.add(lamp);
-    this.batchBox(new THREE.Vector3(0.02, 0.5, 0.02), new THREE.Vector3(0, 3.3, 0.3), this._iron, 2);
-  }
-
-  private makeLampMesh(pos: THREE.Vector3): THREE.Mesh {
-    const m = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.09, 0.07, 0.2, 8),
-      new THREE.MeshBasicMaterial({ color: 0xffffff }),
-    );
-    m.position.copy(pos);
-    return m;
   }
 
   private makeBeamTexture(): THREE.DataTexture {
@@ -1016,6 +1643,7 @@ export class Lighthouse extends RoomKit {
       depthWrite: false,
       fog: false,
     });
+    this.beamGroup.add(this.beamVisuals);
     for (const back of [0, Math.PI]) {
       for (const roll of [0, Math.PI / 2]) {
         const q = new THREE.Mesh(new THREE.PlaneGeometry(3.2, 70.0), beamMat);
@@ -1026,7 +1654,7 @@ export class Lighthouse extends RoomKit {
         q.quaternion.setFromRotationMatrix(m);
         const offset = new THREE.Vector3(0, 0, -36.5).applyAxisAngle(new THREE.Vector3(0, 1, 0), back);
         q.position.copy(offset);
-        this.beamGroup.add(q);
+        this.beamVisuals.add(q);
       }
     }
     this.group.add(this.beamGroup);
@@ -1059,12 +1687,26 @@ export class Lighthouse extends RoomKit {
     this.group.add(this.glowBelowMesh);
 
     const gPos = new THREE.Vector3(0, Lighthouse.DOOR_H + 0.62, Lighthouse.R_BASE + 0.22);
-    this.gateMesh = this.makeLampMesh(gPos);
-    this.group.add(this.gateMesh);
     this.batchBox(new THREE.Vector3(0.05, 0.05, 0.3), gPos.clone().add(new THREE.Vector3(0, 0.15, -0.12)), this._iron, 1);
-    this.gateLight = new THREE.PointLight(0xffffff, 5.5, 10.0, 1.1);
-    this.gateLight.position.copy(gPos).add(new THREE.Vector3(0, 0, 0.2));
-    this.group.add(this.gateLight);
+
+    this.gateLanternGroup.position.copy(gPos).add(new THREE.Vector3(0, 0.12, 0.04));
+
+    this.gateMesh = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.09, 0.07, 0.2, 8),
+      new THREE.MeshBasicMaterial({ color: 0xffd7a3 }),
+    );
+    this.gateMesh.position.set(0, -0.12, 0);
+    this.gateLanternGroup.add(this.gateMesh);
+
+    this.gateCapMesh = new THREE.Mesh(new THREE.ConeGeometry(0.11, 0.08, 8), this._iron);
+    this.gateCapMesh.position.set(0, -0.01, 0);
+    this.gateLanternGroup.add(this.gateCapMesh);
+
+    this.gateLight = new THREE.PointLight(0xffb45e, 7.2, 12.5, 1.15);
+    this.gateLight.position.set(0, -0.12, 0);
+    this.gateLanternGroup.add(this.gateLight);
+
+    this.group.add(this.gateLanternGroup);
   }
 
   private buildStore(): void {
@@ -1074,18 +1716,22 @@ export class Lighthouse extends RoomKit {
       Lighthouse.STORE_FRONT_Z - StoreRoom.D / 2 - StoreRoom.WALL_T,
     );
     this.group.updateMatrixWorld(true);
-    this.store = new StoreRoom(this.collision, pos, this.group.matrixWorld, true);
-    this.group.add(this.store.group);
+    this.store = new StoreRoom(this.collision, pos, this.group, true);
+  }
+
+  public isUnderground(worldPos: THREE.Vector3): boolean {
+    const p = this.group.worldToLocal(worldPos.clone());
+    return isPointInUndergroundVault(p.x, p.y, p.z, Lighthouse.STORE_FLOOR_Y);
   }
 
   public isIndoors(worldPos: THREE.Vector3): boolean {
+    if (this.isUnderground(worldPos)) return true;
     const p = this.group.worldToLocal(worldPos.clone());
-    if (p.y < -1.0 && Math.hypot(p.x, p.z) < 16.0) return true;
-    if (p.y > Lighthouse.TOP_Y - 0.5 || p.y < -1.0) return false;
+    if (p.y > Lighthouse.TOP_Y - 0.5 || p.y < -0.5) return false;
     if (Math.hypot(p.x, p.z) < Lighthouse.R_IN + 0.5) return true;
     return (
-      (Math.abs(p.x) < 1.4 && p.z < -2.6 && p.z > -6.2) ||
-      (p.x > 2.6 && p.x < 6.2 && p.z < 1.6 && p.z > -6.3)
+      (Math.abs(p.x) < 1.45 && p.z < -2.6 && p.z > -6.2) ||
+      (p.x > 2.55 && p.x < 6.25 && p.z < 1.65 && p.z > -6.3)
     );
   }
 
@@ -1095,8 +1741,9 @@ export class Lighthouse extends RoomKit {
   }
 
   public setBeam(on: boolean): void {
-    this.beamGroup.visible = on;
-    this.spotLight.visible = on;
+    // Keep SpotLight visible=true and modulate intensity so GLSL programs never recompile
+    this.beamVisuals.visible = on;
+    this.spotLight.intensity = on ? 18.0 : 0;
     this.haloMesh.visible = on;
     this.glowBelowMesh.visible = on;
     this.clockworkSpinning = on;
@@ -1105,28 +1752,74 @@ export class Lighthouse extends RoomKit {
     this.glassMat.emissiveIntensity = on ? 1.15 : 0.0;
     this.glazingMat.emissive.setHex(on ? 0xd9d9d9 : 0x000000);
     this.glazingMat.emissiveIntensity = on ? 0.85 : 0.0;
-    this.glazingMat.opacity = on ? 0.7 : 0.35;
+    this.glazingMat.opacity = on ? 0.68 : 0.3;
   }
 
   public setPorch(on: boolean): void {
-    this.gateLight.visible = on;
+    // Keep PointLight visible=true and modulate intensity so GLSL programs never recompile
     this.gateMesh.visible = on;
+    if (this.gateCapMesh) this.gateCapMesh.visible = on;
+    this.gateLight.intensity = on ? 7.2 : 0;
+  }
+
+  public setWindowAtmosphere(presetName: 'day' | 'dusk' | 'night', horizonColor: THREE.Color): void {
+    const scale = presetName === 'night' ? 0.14 : presetName === 'dusk' ? 0.62 : 1.0;
+    for (const w of this.windowSpotLights) {
+      w.light.color.copy(horizonColor).lerp(new THREE.Color(0xffffff), 0.35);
+      w.light.intensity = w.baseIntensity * scale;
+    }
+    (this.windowPaneMat.uniforms.uSkyTint.value as THREE.Color).copy(horizonColor);
+  }
+
+  public markWindowShadowsDirty(frames = 2): void {
+    this.windowShadowDirtyFrames = Math.max(this.windowShadowDirtyFrames, frames);
   }
 
   public applyShadows(level: number): void {
     this.store?.applyShadows(level);
+    for (const w of this.windowSpotLights) {
+      w.light.castShadow = level >= 1;
+      w.light.shadow.autoUpdate = false;
+      w.light.shadow.needsUpdate = true;
+    }
+    this.markWindowShadowsDirty(2);
   }
 
-  public update(delta: number): void {
-    this.entranceDoor.update(delta);
-    this.stairDoor.update(delta);
-    this.bedroomDoor.update(delta);
-    this.store.update(delta);
-    if (this.beamGroup.visible) {
-      this.beamGroup.rotation.y -= 0.45 * delta;
+  public update(delta: number, wind?: WindState): void {
+    const anyDoorMoved =
+      this.entranceDoor.update(delta) ||
+      this.stairDoor.update(delta) ||
+      this.bedroomDoor.update(delta) ||
+      this.store.update(delta);
+    if (anyDoorMoved) {
+      this.markWindowShadowsDirty(2);
     }
-    if (this.phonographMandrel && this.phonographPlaying) {
-      this.phonographMandrel.rotation.x += 2.6 * delta;
+    if (this.windowShadowDirtyFrames > 0) {
+      this.windowShadowDirtyFrames -= 1;
+      for (const w of this.windowSpotLights) {
+        if (w.light.castShadow) {
+          w.light.shadow.needsUpdate = true;
+        }
+      }
+    }
+
+    if (wind && this.gateMesh.visible) {
+      const localWindX = wind.direction.x * Math.cos(-this.yawRad) - wind.direction.z * Math.sin(-this.yawRad);
+      const localWindZ = wind.direction.x * Math.sin(-this.yawRad) + wind.direction.z * Math.cos(-this.yawRad);
+      this.gatePendulum.update(delta, localWindX * (wind.speed * 0.08), localWindZ * (wind.speed * 0.08));
+      this.gateLanternGroup.quaternion.copy(this.gatePendulum.getQuat());
+    }
+
+    if (this.tableLanternLit && this.tableLanternLight) {
+      this.tableLanternFlickerT += delta;
+      const f =
+        1.0 +
+        0.055 * Math.sin(this.tableLanternFlickerT * 8.5) +
+        0.035 * Math.sin(this.tableLanternFlickerT * 21.0 + 1.2);
+      this.tableLanternLight.intensity = 7.8 * f;
+    }
+    if (this.beamVisuals.visible) {
+      this.beamGroup.rotation.y -= 0.45 * delta;
     }
     if (this.clockworkWheel && this.clockworkSpinning) {
       this.clockworkWheel.rotation.z -= 1.4 * delta;

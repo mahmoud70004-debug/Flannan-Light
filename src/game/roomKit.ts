@@ -15,6 +15,16 @@ export class RoomKit {
   protected _whitewash!: THREE.MeshStandardMaterial;
   protected _flags!: THREE.MeshStandardMaterial;
 
+  // Interior material variants: 13% indirect skylight so unlit rooms remain genuinely dark while exterior stays bright
+  protected _stoneIn!: THREE.MeshStandardMaterial;
+  protected _woodIn!: THREE.MeshStandardMaterial;
+  protected _darkWoodIn!: THREE.MeshStandardMaterial;
+  protected _sackIn!: THREE.MeshStandardMaterial;
+  protected _ironIn!: THREE.MeshStandardMaterial;
+  protected _plasterIn!: THREE.MeshStandardMaterial;
+  protected _whitewashIn!: THREE.MeshStandardMaterial;
+  protected _flagsIn!: THREE.MeshStandardMaterial;
+
   private batches = new Map<string, { mat: THREE.Material; layer: number; geoms: THREE.BufferGeometry[] }>();
   protected collision: CollisionWorld;
 
@@ -24,14 +34,24 @@ export class RoomKit {
   }
 
   protected initMaterials(): void {
-    this._stone = Tex.material(Tex.bricks(), 'bricks', 1.0, 1.0, 2.5);
-    this._wood = Tex.material(Tex.planks(), 'planks', 1.0, 1.0, 1.6);
-    this._darkWood = Tex.material(Tex.planks(), 'planks', 1.0, 0.55, 1.6);
-    this._sack = Tex.material(Tex.burlap(), 'burlap', 0.5, 1.0, 1.2);
-    this._iron = Tex.material(Tex.rough(), 'rough', 1.0, 0.8, 1.0);
-    this._plaster = Tex.material(Tex.plaster(), 'plaster', 2.0, 0.85, 0.8);
-    this._whitewash = Tex.material(Tex.masonry(), 'masonry', 2.0, 1.0, 2.2);
-    this._flags = Tex.material(Tex.flagstone(), 'flagstone', 2.0, 0.9, 2.5);
+    this._stone = Tex.material(Tex.bricks(), 'bricks', 1.25, 1.0, 2.8);
+    this._wood = Tex.material(Tex.planks(), 'planks', 1.2, 1.0, 2.1);
+    this._darkWood = Tex.material(Tex.planks(), 'planks', 1.2, 0.54, 2.1);
+    this._sack = Tex.material(Tex.burlap(), 'burlap', 0.45, 1.0, 1.6);
+    this._iron = Tex.material(Tex.rough(), 'rough', 1.1, 0.78, 1.35);
+    this._plaster = Tex.material(Tex.plaster(), 'plaster', 2.2, 0.85, 1.25);
+    this._whitewash = Tex.material(Tex.masonry(), 'masonry', 2.4, 1.0, 2.7);
+    this._flags = Tex.material(Tex.flagstone(), 'flagstone', 2.2, 0.9, 2.9);
+
+    const ind = 0.38;
+    this._stoneIn = Tex.material(Tex.bricks(), 'bricks', 1.25, 0.95, 2.8, false, ind);
+    this._woodIn = Tex.material(Tex.planks(), 'planks', 1.2, 0.95, 2.1, false, ind);
+    this._darkWoodIn = Tex.material(Tex.planks(), 'planks', 1.2, 0.5, 2.1, false, ind);
+    this._sackIn = Tex.material(Tex.burlap(), 'burlap', 0.45, 0.95, 1.6, false, ind);
+    this._ironIn = Tex.material(Tex.rough(), 'rough', 1.1, 0.76, 1.35, false, ind);
+    this._plasterIn = Tex.material(Tex.plaster(), 'plaster', 2.2, 0.82, 1.25, false, ind);
+    this._whitewashIn = Tex.material(Tex.masonry(), 'masonry', 2.4, 0.95, 2.7, false, ind);
+    this._flagsIn = Tex.material(Tex.flagstone(), 'flagstone', 2.2, 0.88, 2.9, false, ind);
   }
 
   protected batch(geom: THREE.BufferGeometry, xform: THREE.Matrix4, mat: THREE.Material, layer = 2): void {

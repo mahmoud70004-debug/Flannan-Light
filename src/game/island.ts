@@ -150,7 +150,7 @@ export class Island {
   private async buildTerrain(): Promise<void> {
     const loader = new GLTFLoader();
     const gltf = await loader.loadAsync(this.assetUrl('assets/models/island.glb'));
-    const rockMat = Tex.material(Tex.rock(), 'rock', 3.0, 1.15, 2.5, true);
+    const islandMat = Tex.islandMaterial();
 
     gltf.scene.traverse((obj) => {
       if ((obj as THREE.Mesh).isMesh) {
@@ -164,7 +164,7 @@ export class Island {
             const g = colAttr.getY(i);
             const b = colAttr.getZ(i);
             const raw = Math.max(0, r * 0.299 + g * 0.587 + b * 0.114);
-            const l = Math.min(1.15, Math.pow(raw, 0.55) * 0.72 + 0.34);
+            const l = Math.min(1.0, Math.pow(raw, 0.85) * 0.86 + 0.12);
             grey[i * 3] = l;
             grey[i * 3 + 1] = l;
             grey[i * 3 + 2] = l;
@@ -175,7 +175,7 @@ export class Island {
           const white = new Float32Array(posAttr.count * 3).fill(1);
           geom.setAttribute('color', new THREE.BufferAttribute(white, 3));
         }
-        mesh.material = rockMat;
+        mesh.material = islandMat;
         mesh.castShadow = true;
         mesh.receiveShadow = true;
         if (mesh.name.startsWith('Terrain')) {
@@ -227,15 +227,22 @@ export class Island {
           minX <= hole.x + hole.w &&
           maxZ >= hole.z &&
           minZ <= hole.z + hole.d;
-        const inTowerInterior = Math.hypot(cx, cz) < Lighthouse.R_IN - 0.1 && maxY < 1.2;
-        const inBedroomFloor = cx > -1.45 && cx < 1.45 && cz > -6.2 && cz < -2.6 && maxY < 1.2;
-        const inShedFloor = cx > 2.7 && cx < 6.1 && cz > -6.2 && cz < 1.6 && maxY < 1.2;
-        if (inShedHole || inTowerInterior || inBedroomFloor || inShedFloor) continue;
+        const inTowerInterior = Math.hypot(cx, cz) < Lighthouse.R_BASE - 0.18 && maxY < 1.2;
+        const inEntranceApron = Math.abs(cx) < 1.35 && cz > 2.4 && cz < 4.5 && maxY < 1.2;
+        const inBedroomFloor = cx > -1.55 && cx < 1.55 && cz > -6.35 && cz < -2.4 && maxY < 1.2;
+        const inShedFloor = cx > 2.4 && cx < 6.35 && cz > -6.35 && cz < 1.85 && maxY < 1.2;
+        if (inShedHole || inTowerInterior || inEntranceApron || inBedroomFloor || inShedFloor) continue;
         keep.push(i0, i1, i2);
       }
       geom.setIndex(keep);
       this.collision.addMeshTriangles(mesh, mesh.matrixWorld);
     }
+  }
+
+  public getWaveCrashIntensity(timeSec: number): number {
+    const primary = 0.5 + 0.5 * Math.sin(timeSec * 0.82 - 0.7);
+    const mod = 0.6 + 0.4 * Math.sin(timeSec * 0.31 + 1.1);
+    return Math.pow(primary * mod, 2.2);
   }
 
   private async buildSea(): Promise<void> {
@@ -250,23 +257,56 @@ export class Island {
     const b = this.meta.bounds;
     this.seaUniforms = {
       uTime: { value: 0 },
-      uBase: { value: 0.24 },
-      uGlint: { value: 0.22 },
+      uBase: { value: 0.22 },
+      uGlint: { value: 0.24 },
       uShoreMask: { value: shoreTex },
       uBounds: { value: new THREE.Vector4(b.min_x, b.min_z, b.max_x - b.min_x, b.max_z - b.min_z) },
-      uFoamLevel: { value: 0.9 },
-      uFogColor: { value: new THREE.Color(0.62, 0.62, 0.62) },
-      uFogDensity: { value: 0.022 },
+      uFoamLevel: { value: 0.95 },
+      uFogColor: { value: new THREE.Color(0.55, 0.56, 0.58) },
+      uFogDensity: { value: 0.044 },
+      uCrash: { value: 0.0 },
     };
 
     const mat = new THREE.ShaderMaterial({
       uniforms: this.seaUniforms,
       vertexShader: `
+        uniform float uTime;
+        uniform sampler2D uShoreMask;
+        uniform vec4 uBounds;
+        uniform float uCrash;
         varying vec3 vWpos;
         varying float vViewDist;
+        varying float vCrest;
+        varying float vShore;
+
         void main() {
           vec4 wp = modelMatrix * vec4(position, 1.0);
+          vec2 uv = (wp.xz - uBounds.xy) / uBounds.zw;
+          float mask = 0.0;
+          if (uv.x > 0.0 && uv.x < 1.0 && uv.y > 0.0 && uv.y < 1.0) {
+            mask = texture2D(uShoreMask, uv).r;
+          }
+
+          // Multi-directional Atlantic storm swells with restrained shoaling near jetty rocks
+          float s1 = sin(wp.x * 0.16 + wp.z * 0.13 + uTime * 1.15);
+          float s2 = sin(wp.x * -0.25 + wp.z * 0.21 + uTime * 1.52);
+          float s3 = cos(wp.x * 0.44 - wp.z * 0.35 - uTime * 2.08);
+          float s4 = sin(wp.x * 0.72 + wp.z * -0.58 + uTime * 2.65);
+
+          float swell = (s1 * 0.34 + s2 * 0.24 + s3 * 0.13 + s4 * 0.06);
+          float peakedCrest = pow(max(0.0, swell * 0.5 + 0.5), 1.45) * 2.0 - 1.0;
+          float shoalDamp = 1.0 - mask * 0.48;
+          float surge = sin(mask * 12.0 - uTime * 1.75) * smoothstep(0.25, 0.92, mask);
+          float crashLift = uCrash * smoothstep(0.55, 0.98, mask) * (0.55 + 0.45 * sin(wp.x * 0.55 + wp.z * 0.52 - uTime * 3.1));
+
+          float h = mix(swell, peakedCrest, 0.42) * 0.72 * shoalDamp + surge * 0.22 + crashLift * 0.34;
+          float boxDist = max(abs(wp.x), abs(wp.z));
+          float edgeFade = 1.0 - smoothstep(95.0, 126.0, boxDist);
+          wp.y += h * edgeFade;
+
           vWpos = wp.xyz;
+          vCrest = clamp(h * 0.68 + 0.38, 0.0, 1.0);
+          vShore = mask;
           vec4 mv = viewMatrix * wp;
           vViewDist = length(mv.xyz);
           gl_Position = projectionMatrix * mv;
@@ -281,60 +321,120 @@ export class Island {
         uniform float uFoamLevel;
         uniform vec3 uFogColor;
         uniform float uFogDensity;
+        uniform float uCrash;
         varying vec3 vWpos;
         varying float vViewDist;
+        varying float vCrest;
+        varying float vShore;
 
         float hash(vec2 p) {
-          return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453);
+          return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+        }
+        float vnoise(vec2 p) {
+          vec2 i = floor(p);
+          vec2 f = fract(p);
+          f = f * f * (3.0 - 2.0 * f);
+          return mix(
+            mix(hash(i), hash(i + vec2(1.0, 0.0)), f.x),
+            mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), f.x),
+            f.y
+          );
+        }
+        float fbm2(vec2 p) {
+          return vnoise(p) * 0.65 + vnoise(p * 2.13 + vec2(4.7, 1.3)) * 0.35;
+        }
+        float waveField(vec2 p, float t) {
+          float s1 = sin(p.x * 0.48 + p.y * 0.36 + t * 1.45);
+          float s2 = sin(p.x * -0.82 + p.y * 0.71 + t * 1.95);
+          float s3 = sin(p.x * 1.65 - p.y * 1.42 - t * 2.55) * 0.45;
+          float r1 = vnoise(p * 1.45 + vec2(t * 0.6, -t * 0.45));
+          float r2 = vnoise(p * 3.8 + vec2(-t * 0.85, t * 0.72)) * 0.55;
+          float r3 = vnoise(p * 8.4 + vec2(t * 1.1, t * 0.9)) * 0.25;
+          return s1 * 0.34 + s2 * 0.24 + s3 * 0.16 + (r1 + r2 + r3) * 0.38;
         }
 
         void main() {
-          float swell = (sin(vWpos.x * 0.30 + uTime * 0.7) + sin(vWpos.z * 0.37 - uTime * 0.5) + sin((vWpos.x + vWpos.z) * 0.18 + uTime * 0.4)) / 3.0;
-          vec2 cell = floor(vWpos.xz * 0.9);
-          float h = hash(cell);
-          float on = step(0.93, sin(uTime * 1.3 + h * 6.2831) * 0.5 + 0.5) * step(0.82, h);
+          // Multi-scale capillary ripples & analytical surface normal
+          float eps = 0.18;
+          float hC = waveField(vWpos.xz, uTime);
+          float hX = waveField(vWpos.xz + vec2(eps, 0.0), uTime);
+          float hZ = waveField(vWpos.xz + vec2(0.0, eps), uTime);
+          vec3 nrm = normalize(vec3((hC - hX) * 1.65, 1.0, (hC - hZ) * 1.65));
+
+          vec3 viewDir = normalize(cameraPosition - vWpos);
+          float ndv = max(dot(viewDir, nrm), 0.0);
+          float fresnel = pow(1.0 - ndv, 3.4);
+          float spec = pow(max(dot(reflect(-viewDir, nrm), normalize(vec3(-0.35, 0.62, -0.7))), 0.0), 30.0);
+          float broadSpec = pow(max(dot(reflect(-viewDir, nrm), normalize(vec3(-0.25, 0.82, -0.45))), 0.0), 9.0);
 
           vec2 uv = (vWpos.xz - uBounds.xy) / uBounds.zw;
-          float mask = 0.0;
+          float mask = vShore;
           if (uv.x > 0.0 && uv.x < 1.0 && uv.y > 0.0 && uv.y < 1.0) {
             mask = texture2D(uShoreMask, uv).r;
           }
 
-          float n1 = hash(floor(vWpos.xz * 0.5));
-          float n2 = hash(floor(vWpos.xz * 1.1) + 3.7);
-          float band = sin(mask * 22.0 - uTime * 1.5 + n1 * 6.2831) * 0.5 + 0.5;
-          float band2 = sin(mask * 41.0 + uTime * 2.1 + n2 * 6.2831) * 0.5 + 0.5;
-          float surf = step(1.0 - uFoamLevel * mask * 0.8, (band * 0.6 + band2 * 0.4) * (0.5 + 0.5 * mask)) * step(0.05, mask);
+          // Broken organic sea spray only at tight rock impact & rare wave whitecaps (never a flat white sheet)
+          float turbCoarse = fbm2(vWpos.xz * 0.95 + vec2(uTime * 0.42, -uTime * 0.35));
+          float turbFine = fbm2(vWpos.xz * 3.1 - vec2(uTime * 0.82, uTime * 0.68));
+          float lace = smoothstep(0.62, 0.92, turbCoarse * 0.50 + turbFine * 0.56);
+          float noisyMask = clamp(mask + (turbCoarse - 0.52) * 0.24, 0.0, 1.0);
 
-          float shore = smoothstep(0.72, 1.0, mask);
-          float foam = shore * (0.55 + 0.45 * sin(uTime * 1.1 + n1 * 12.0));
+          float waveRing = sin(noisyMask * 18.0 - uTime * 2.1 + turbCoarse * 4.5) * 0.5 + 0.5;
+          float shoreEdge = smoothstep(0.80, 0.97, noisyMask);
+          float breaker = shoreEdge * smoothstep(0.58 - uCrash * 0.14, 0.92, waveRing) * 0.36;
+          float cliffImpact = smoothstep(0.88 - uCrash * 0.10, 0.995, noisyMask) * (0.20 + 0.34 * uCrash);
+          float offshoreWhitecap = smoothstep(0.90, 0.995, vCrest * 0.54 + turbFine * 0.50) * 0.18;
 
-          float v = uBase + swell * 0.03 + on * uGlint + surf * 0.28 + foam * 0.16;
+          // Deep wet trough darkening + crisp wave-face specular
+          float troughShade = mix(0.46, 1.18, vCrest);
+          float waterVal = uBase * troughShade + fresnel * 0.17 + (spec * 1.45 + broadSpec * 0.18) * uGlint;
+
+          float foamRaw = (breaker + cliffImpact) * lace + offshoreWhitecap * smoothstep(0.52, 0.88, turbFine);
+          float foamAmt = clamp(foamRaw, 0.0, 0.48) * uFoamLevel;
+          float v = mix(waterVal, 0.56 + turbFine * 0.14, foamAmt);
+
           vec3 col = vec3(clamp(v, 0.0, 1.0));
           float fogFactor = 1.0 - exp(-uFogDensity * uFogDensity * vViewDist * vViewDist);
           col = mix(col, uFogColor, clamp(fogFactor, 0.0, 1.0));
-          gl_FragColor = vec4(col, 1.0);
+          gl_FragColor = vec4(pow(clamp(col, 0.0, 1.0), vec3(2.2)), 1.0);
         }
       `,
     });
 
-    const plane = new THREE.Mesh(new THREE.PlaneGeometry(900, 900), mat);
-    plane.rotation.x = -Math.PI / 2;
-    plane.position.y = SEA_Y;
-    this.group.add(plane);
+    // High-resolution subdivided sea near the island + non-overlapping outer horizon skirt strips
+    const innerSea = new THREE.Mesh(new THREE.PlaneGeometry(260, 260, 144, 144), mat);
+    innerSea.rotation.x = -Math.PI / 2;
+    innerSea.position.y = SEA_Y;
+    this.group.add(innerSea);
+
+    const skirtSpecs: Array<[number, number, number, number]> = [
+      [960, 350, 0, -305],
+      [960, 350, 0, 305],
+      [350, 260, -305, 0],
+      [350, 260, 305, 0],
+    ];
+    for (const [w, d, px, pz] of skirtSpecs) {
+      const skirt = new THREE.Mesh(new THREE.PlaneGeometry(w, d, 1, 1), mat);
+      skirt.rotation.x = -Math.PI / 2;
+      skirt.position.set(px, SEA_Y, pz);
+      this.group.add(skirt);
+    }
   }
 
   private buildSky(): void {
     this.skyUniforms = {
       uTime: { value: 0 },
-      uTopColor: { value: new THREE.Color(0.4, 0.4, 0.4) },
-      uHorizonColor: { value: new THREE.Color(0.62, 0.62, 0.62) },
-      uCloudCover: { value: 0.72 },
-      uCloudBright: { value: 0.8 },
-      uCloudDark: { value: 0.44 },
+      uTopColor: { value: new THREE.Color(0.38, 0.38, 0.39) },
+      uHorizonColor: { value: new THREE.Color(0.57, 0.57, 0.58) },
+      uFogColor: { value: new THREE.Color(0.56, 0.56, 0.57) },
+      uCloudCover: { value: 0.76 },
+      uCloudBright: { value: 0.78 },
+      uCloudDark: { value: 0.42 },
       uGlowDir: { value: new THREE.Vector3(0, 0.3, -1) },
       uGlow: { value: 0.0 },
+      uFogSky: { value: 0.52 },
       uSpeed: { value: 0.012 },
+      uNightStars: { value: 0.0 },
     };
 
     const mat = new THREE.ShaderMaterial({
@@ -352,12 +452,15 @@ export class Island {
         uniform float uTime;
         uniform vec3 uTopColor;
         uniform vec3 uHorizonColor;
+        uniform vec3 uFogColor;
         uniform float uCloudCover;
         uniform float uCloudBright;
         uniform float uCloudDark;
         uniform vec3 uGlowDir;
         uniform float uGlow;
+        uniform float uFogSky;
         uniform float uSpeed;
+        uniform float uNightStars;
         varying vec3 vDir;
 
         float hash(vec2 p) {
@@ -376,9 +479,10 @@ export class Island {
         float fbm(vec2 p) {
           float v = 0.0;
           float a = 0.5;
+          mat2 rot = mat2(0.8, 0.6, -0.6, 0.8);
           for (int i = 0; i < 5; i++) {
             v += a * noise(p);
-            p = p * 2.03 + vec2(1.7, 9.2);
+            p = rot * p * 2.04 + vec2(1.7, 9.2);
             a *= 0.5;
           }
           return v;
@@ -387,21 +491,56 @@ export class Island {
         void main() {
           vec3 d = normalize(vDir);
           float h = max(d.y, 0.0);
-          vec2 p = d.xz / (d.y + 0.22) * 1.3 + vec2(uTime * uSpeed, uTime * uSpeed * 0.35);
-          float n = fbm(p);
-          float cloud = smoothstep(1.0 - uCloudCover, 1.0 - uCloudCover + 0.35, n);
-          float shade = fbm(p * 2.4 + vec2(3.1, 0.7));
-          vec3 base = mix(uHorizonColor, uTopColor, smoothstep(0.0, 0.7, h));
-          vec3 c = mix(base, vec3(mix(uCloudDark, uCloudBright, shade)), cloud);
-          float g = max(dot(d, normalize(uGlowDir)), 0.0);
-          c += (pow(g, 18.0) * 0.6 + pow(g, 4.0) * 0.12) * uGlow * (0.4 + 0.6 * cloud);
-          c = mix(uHorizonColor, c, smoothstep(-0.03, 0.16, d.y));
-          gl_FragColor = vec4(clamp(c, 0.0, 1.0), 1.0);
+          float denom = max(d.y, 0.0) + 0.19;
+
+          // Layer 1: High sheared overcast storm sheet
+          vec2 pHigh = d.xz / denom * 1.15 + vec2(uTime * uSpeed * 0.7, uTime * uSpeed * 0.25);
+          float warp = fbm(pHigh * 0.65);
+          float highCloud = fbm(pHigh + vec2(warp * 0.8, -warp * 0.45));
+
+          // Layer 2: Heavy self-shadowed cumulonimbus billows
+          vec2 pMid = d.xz / denom * 1.48 + vec2(uTime * uSpeed * 1.25, uTime * uSpeed * 0.42);
+          float nMid = fbm(pMid + vec2(warp * 0.55));
+          float nShadow = fbm(pMid + vec2(warp * 0.55) + vec2(0.14, 0.09));
+          float cloudDensity = smoothstep(1.0 - uCloudCover, 1.0 - uCloudCover + 0.34, nMid * 0.72 + highCloud * 0.28);
+          float selfLit = clamp(0.52 + (nMid - nShadow) * 2.8, 0.0, 1.0);
+          float edgeRim = smoothstep(0.38, 0.78, selfLit) * (1.0 - smoothstep(0.62, 0.95, nMid));
+
+          // Layer 3: Fast-scudding low storm mist shreds & distant rain curtains near horizon
+          vec2 pLow = d.xz / (max(d.y, 0.0) + 0.11) * 2.2 + vec2(uTime * uSpeed * 2.6, uTime * uSpeed * 0.9);
+          float scud = smoothstep(0.56, 0.84, fbm(pLow));
+          float lowMask = smoothstep(0.01, 0.14, d.y) * (1.0 - smoothstep(0.16, 0.42, d.y));
+          float virga = smoothstep(0.58, 0.92, noise(vec2(atan(d.z, d.x) * 6.5 + d.y * 1.8, uTime * 0.05))) * lowMask * 0.14;
+
+          // Backlit veiled moon/sun break behind heavy storm clouds matching reference sky
+          vec3 breakDir = normalize(vec3(-0.74, 0.26, -0.62));
+          float bDot = max(dot(d, breakDir), 0.0);
+          float moonDisc = smoothstep(0.9980, 0.9990, bDot);
+          float breakGlow = pow(bDot, 36.0) * 0.52 + pow(bDot, 7.0) * 0.20;
+
+          vec3 base = mix(uHorizonColor, uTopColor, smoothstep(0.0, 0.72, h));
+          base += vec3(0.88 * moonDisc * (1.0 - cloudDensity * 0.65));
+          base += vec3(0.75 * breakGlow);
+
+          if (uNightStars > 0.01) {
+            float starCell = hash(floor(d.xz / max(d.y, 0.15) * 95.0));
+            float star = step(0.9965, starCell) * smoothstep(0.25, 0.65, d.y) * (1.0 - cloudDensity);
+            base += vec3(star * 0.42 * uNightStars);
+          }
+
+          float cloudVal = mix(uCloudDark * 0.55, uCloudBright * 1.10, selfLit * 0.76 + edgeRim * 0.42);
+          vec3 c = mix(base, vec3(cloudVal) + vec3(breakGlow * 0.58), cloudDensity * 0.90);
+          c = mix(c, vec3(mix(uCloudDark * 0.52, uCloudBright * 0.85, 0.35)), scud * lowMask * 0.58);
+          c = mix(c, uFogColor * 0.86, virga);
+
+          float mistBand = smoothstep(-0.04, 0.22 + uFogSky * 0.42, d.y);
+          c = mix(uFogColor, c, mistBand);
+          gl_FragColor = vec4(pow(clamp(c, 0.0, 1.0), vec3(2.2)), 1.0);
         }
       `,
     });
 
-    this.skyDome = new THREE.Mesh(new THREE.SphereGeometry(240, 24, 12), mat);
+    this.skyDome = new THREE.Mesh(new THREE.SphereGeometry(240, 28, 16), mat);
     this.skyDome.frustumCulled = false;
     this.skyDome.renderOrder = -10;
     this.group.add(this.skyDome);
@@ -410,10 +549,13 @@ export class Island {
   public setSky(p: AtmospherePreset): void {
     this.skyUniforms.uTopColor.value.copy(p.sky_top);
     this.skyUniforms.uHorizonColor.value.copy(p.sky_horizon);
+    this.skyUniforms.uFogColor.value.copy(p.fog);
+    this.skyUniforms.uFogSky.value = p.fog_sky;
     this.skyUniforms.uCloudBright.value = p.cloud_bright;
     this.skyUniforms.uCloudDark.value = p.cloud_dark;
     this.skyUniforms.uCloudCover.value = p.cloud_cover;
     this.skyUniforms.uGlow.value = p.sky_glow;
+    this.skyUniforms.uNightStars.value = p.night ? 1.0 : 0.0;
     this.seaUniforms.uFogColor.value.copy(p.fog);
     this.seaUniforms.uFogDensity.value = p.fog_density;
     if (this.bulbMat) {
@@ -435,6 +577,7 @@ export class Island {
 
   public updateFrame(timeSec: number, camPos: THREE.Vector3, lanternPos: THREE.Vector3): void {
     this.seaUniforms.uTime.value = timeSec;
+    this.seaUniforms.uCrash.value = this.getWaveCrashIntensity(timeSec);
     this.skyUniforms.uTime.value = timeSec;
     this.skyDome.position.copy(camPos);
     (this.skyUniforms.uGlowDir.value as THREE.Vector3).copy(lanternPos).sub(camPos).normalize();
@@ -532,13 +675,16 @@ export class Island {
       wood.prism(hull2D(ring), p.y - 0.1, p.y - 0.006);
     }
 
-    // Dock piles
+    // Dock piles + heavy cross-bracing timbers & mooring bollards
     const dockA = pts[0];
     const dockB = pts[1];
     const dd = flat(new THREE.Vector3().subVectors(dockB, dockA));
     const dside = new THREE.Vector3(-dd.z, 0, dd.x);
+    const dyaw = basisLookingAt(dd);
     const dlen = Math.hypot(dockB.x - dockA.x, dockB.z - dockA.z);
+    const pileXs: number[] = [];
     for (let k2 = 0.3; k2 <= dlen; k2 += 2.4) {
+      pileXs.push(k2);
       for (const s of [-0.7, 0.7]) {
         const pp = dockA.clone().addScaledVector(dd, k2).addScaledVector(dside, s);
         dark.box(
@@ -546,9 +692,24 @@ export class Island {
           new THREE.Vector3(0.24, pp.y + 4, 0.24),
         );
       }
+      // Cross-bent horizontal tie + X-brace between dock piles
+      const bentMid = dockA.clone().addScaledVector(dd, k2);
+      dark.box(dyaw.clone().setPosition(bentMid.x, bentMid.y - 0.55, bentMid.z), new THREE.Vector3(1.58, 0.12, 0.12));
+      const pL = bentMid.clone().addScaledVector(dside, -0.68);
+      const pR = bentMid.clone().addScaledVector(dside, 0.68);
+      this.ropeSpan(dark, new THREE.Vector3(pL.x, pL.y - 0.25, pL.z), new THREE.Vector3(pR.x, pR.y - 1.5, pR.z), 0.0);
+      this.ropeSpan(dark, new THREE.Vector3(pR.x, pR.y - 0.25, pR.z), new THREE.Vector3(pL.x, pL.y - 1.5, pL.z), 0.0);
+    }
+    // Timber deck curb beams & twin mooring bollards at landing end
+    for (const s of [-0.74, 0.74]) {
+      const curbMid = new THREE.Vector3().addVectors(dockA, dockB).multiplyScalar(0.5).addScaledVector(dside, s);
+      dark.box(dyaw.clone().setPosition(curbMid.x, curbMid.y + 0.04, curbMid.z), new THREE.Vector3(0.09, 0.09, dlen));
+      const bollardPos = dockA.clone().addScaledVector(dd, 0.55).addScaledVector(dside, s * 0.88);
+      dark.box(new THREE.Matrix4().makeTranslation(bollardPos.x, bollardPos.y + 0.18, bollardPos.z), new THREE.Vector3(0.18, 0.36, 0.18));
+      dark.box(new THREE.Matrix4().makeTranslation(bollardPos.x, bollardPos.y + 0.36, bollardPos.z), new THREE.Vector3(0.23, 0.06, 0.23));
     }
 
-    // Posts, ropes, lamps
+    // Posts, ropes, iron lamp cages & bulbs
     const rope = new MeshBuilder(false);
     const bulbs = new MeshBuilder(false);
     for (const sidePts of [walkLeft, walkRight]) {
@@ -571,10 +732,16 @@ export class Island {
         const p = posts[k];
         const top = lamps[k] ? 1.6 : 1.12;
         dark.box(new THREE.Matrix4().makeTranslation(p.x, p.y + (top - 1.8) * 0.5, p.z), new THREE.Vector3(0.11, top + 1.8, 0.11));
+        // Heavy post collar flange at deck/step height
+        dark.box(new THREE.Matrix4().makeTranslation(p.x, p.y + 0.05, p.z), new THREE.Vector3(0.17, 0.08, 0.17));
         if (lamps[k]) {
-          dark.box(new THREE.Matrix4().makeTranslation(p.x, p.y + top - 0.04, p.z), new THREE.Vector3(0.24, 0.05, 0.05));
-          const bp = new THREE.Vector3(p.x, p.y + top - 0.17, p.z);
-          bulbs.box(new THREE.Matrix4().makeTranslation(bp.x, bp.y, bp.z), new THREE.Vector3(0.12, 0.17, 0.12));
+          dark.box(new THREE.Matrix4().makeTranslation(p.x, p.y + top - 0.04, p.z), new THREE.Vector3(0.28, 0.06, 0.28));
+          dark.box(new THREE.Matrix4().makeTranslation(p.x, p.y + top - 0.27, p.z), new THREE.Vector3(0.22, 0.04, 0.22));
+          for (const [cx, cz] of [[-0.08, -0.08], [0.08, -0.08], [-0.08, 0.08], [0.08, 0.08]]) {
+            dark.box(new THREE.Matrix4().makeTranslation(p.x + cx, p.y + top - 0.16, p.z + cz), new THREE.Vector3(0.022, 0.2, 0.022));
+          }
+          const bp = new THREE.Vector3(p.x, p.y + top - 0.16, p.z);
+          bulbs.box(new THREE.Matrix4().makeTranslation(bp.x, bp.y, bp.z), new THREE.Vector3(0.11, 0.15, 0.11));
           this.lampPoints.push(bp);
         }
         if (k > 0) {
@@ -586,8 +753,8 @@ export class Island {
       }
     }
 
-    this.group.add(wood.toMesh(Tex.material(Tex.planks(), 'planks', 1.0, 0.8, 1.8)));
-    this.group.add(dark.toMesh(Tex.material(Tex.planks(), 'planks', 1.0, 0.45, 1.8)));
+    this.group.add(wood.toMesh(Tex.material(Tex.planks(), 'planks', 1.15, 0.8, 2.2)));
+    this.group.add(dark.toMesh(Tex.material(Tex.planks(), 'planks', 1.15, 0.45, 2.2)));
     this.group.add(rope.toMesh(new THREE.MeshStandardMaterial({ color: new THREE.Color(0.13, 0.13, 0.13), roughness: 1.0 })));
 
     this.bulbMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(0.55, 0.55, 0.55) });
