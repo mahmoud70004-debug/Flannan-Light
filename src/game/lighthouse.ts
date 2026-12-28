@@ -3,6 +3,7 @@ import { RoomKit } from './roomKit';
 import { MeshBuilder, basisLookingAt, degToRad, wrapDeg } from './meshBuilder';
 import type { CollisionWorld } from './physics';
 import type { DoorController } from './interactables';
+import * as BufferGeometryUtils from 'three/addons/utils/BufferGeometryUtils.js';
 import { AudioEngine } from './audio';
 import { buildSpiralRailSegments, isPointInUndergroundVault } from './lighthouseLayout';
 import { StoreRoom } from './storeRoom';
@@ -87,7 +88,19 @@ export class Lighthouse extends RoomKit {
 
   private clockworkWheel?: THREE.Object3D;
   private clockworkSpinning = false;
-  private wetPrintsGroup = new THREE.Group();
+  /** The keeper's chair. It is a real object because it does not always stay where he leaves it. */
+  public readonly chair = new THREE.Group();
+  private sconceLights: THREE.PointLight[] = [];
+  private sconceGlass!: THREE.MeshBasicMaterial;
+  private opticLight!: THREE.PointLight;
+  private flameCore!: THREE.Mesh;
+  private viewerInLanternRoom = false;
+  private readonly viewerScratch = new THREE.Vector3();
+  public lampLit = false;
+  private beamStrength = 1;
+  private beamMat!: THREE.MeshBasicMaterial;
+  /** How far the beam reaches through the windows, 0 by day and 1 in full night. */
+  private sweepStrength = 0;
 
   constructor(collision: CollisionWorld, pos: THREE.Vector3, yawRad: number) {
     super(collision);
@@ -124,7 +137,7 @@ export class Lighthouse extends RoomKit {
       `,
     });
     this.brassMat = new THREE.MeshStandardMaterial({
-      color: new THREE.Color(0.68, 0.64, 0.56),
+      color: new THREE.Color(0.6, 0.595, 0.58),
       roughness: 0.35,
       metalness: 0.75,
     });
@@ -139,7 +152,7 @@ export class Lighthouse extends RoomKit {
     this.buildGroundFloorProps();
     this.buildGroundRoutineProps();
     this.buildBarometer();
-    this.buildWetFootprints();
+    this.buildChair();
     this.buildBeamAndLamps();
     this.flushBatches();
     this.buildStore();
@@ -649,8 +662,9 @@ export class Lighthouse extends RoomKit {
       }
     }
 
-    // Warm brass wall sconce lanterns along the spiral staircase shaft
-    const sconceGlassMat = new THREE.MeshBasicMaterial({ color: 0xffd28c });
+    // Wall lamps up the stair. The tower's own light is cold; only the flame the keeper carries is warm.
+    this.sconceGlass = new THREE.MeshBasicMaterial({ color: 0xcfd8df });
+    const sconceGlassMat = this.sconceGlass;
     for (const st of [150, 510, 870]) {
       const sa = wrapDeg(Lighthouse.stairAngle(st) - 24);
       const sy = Lighthouse.stairY(st) + 1.85;
@@ -662,7 +676,8 @@ export class Lighthouse extends RoomKit {
       bulb.position.copy(sPos).add(new THREE.Vector3(0, 0.04, 0));
       this.group.add(bulb);
       if (st === 150 || st === 510) {
-        const sLight = new THREE.PointLight(0xffaa52, 2.3, 6.8, 1.45);
+        const sLight = new THREE.PointLight(0xc6d2dc, 2.3, 6.8, 1.45);
+        this.sconceLights.push(sLight);
         sLight.position.copy(sPos).addScaledVector(inward, 0.18);
         this.group.add(sLight);
       }
@@ -844,6 +859,13 @@ export class Lighthouse extends RoomKit {
     const burner = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.22, 0.55, 12), this.brassMat);
     burner.position.y = 0.48;
     opticGroup.add(burner);
+    this.flameCore = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.07, 0.12, 0.34, 10),
+      new THREE.MeshBasicMaterial({ color: 0xffffff, fog: false }),
+    );
+    this.flameCore.position.y = 0.94;
+    this.flameCore.visible = false;
+    opticGroup.add(this.flameCore);
     const topHood = new THREE.Mesh(new THREE.ConeGeometry(0.56, 0.45, 16), this._iron);
     topHood.position.y = 1.78;
     opticGroup.add(topHood);
@@ -1277,17 +1299,6 @@ export class Lighthouse extends RoomKit {
         this.batchBox(new THREE.Vector3(0.065, bH, 0.18), bPos, bi % 2 === 0 ? this._sackIn : this._ironIn, 2, bookBasis);
       }
     }
-
-    // Watchman's oak chair tucked neatly beside Keeper's Log Desk (keeps bedroom doorway completely clear)
-    const chairPos = new THREE.Vector3(-1.62, Lighthouse.FLOOR_Y, -1.62);
-    const chairYaw = new THREE.Matrix4().makeRotationY(degToRad(-42));
-    this.solid(new THREE.Vector3(0.42, 0.05, 0.42), chairPos.clone().add(new THREE.Vector3(0, 0.46, 0)), this._darkWoodIn, chairYaw);
-    for (const [lx, lz] of [[-0.16, -0.16], [0.16, -0.16], [-0.16, 0.16], [0.16, 0.16]]) {
-      const legOff = new THREE.Vector3(lx, 0.23, lz).applyMatrix4(chairYaw);
-      this.batchBox(new THREE.Vector3(0.045, 0.46, 0.045), chairPos.clone().add(legOff), this._darkWoodIn, 2, chairYaw);
-    }
-    const backOff = new THREE.Vector3(0, 0.72, -0.18).applyMatrix4(chairYaw);
-    this.batchBox(new THREE.Vector3(0.42, 0.48, 0.05), chairPos.clone().add(backOff), this._darkWoodIn, 2, chairYaw);
   }
 
   private buildGroundRoutineProps(): void {
@@ -1478,33 +1489,61 @@ export class Lighthouse extends RoomKit {
     }
   }
 
-  private buildWetFootprints(): void {
-    const printMat = new THREE.MeshStandardMaterial({
-      color: new THREE.Color(0.06, 0.06, 0.07),
-      roughness: 0.25,
-      polygonOffset: true,
-      polygonOffsetFactor: -2,
-      polygonOffsetUnits: -2,
-    });
-    const spots: Array<[number, number, number, number]> = [
-      [2.1, Lighthouse.FLOOR_Y + 0.004, 0.12, -1.4],
-      [1.55, Lighthouse.FLOOR_Y + 0.004, -0.12, -1.5],
-      [0.85, Lighthouse.FLOOR_Y + 0.004, 0.08, -1.7],
-      [0.2, Lighthouse.FLOOR_Y + 0.004, 0.45, -2.0],
-      [-0.45, Lighthouse.FLOOR_Y + 0.004, 1.35, -2.5],
+  private buildChair(): void {
+    const add = (size: [number, number, number], pos: [number, number, number]) => {
+      const g = new THREE.BoxGeometry(...size);
+      g.translate(...pos);
+      return g;
+    };
+    const parts = [
+      add([0.42, 0.05, 0.42], [0, 0.46, 0]),
+      add([0.045, 0.46, 0.045], [-0.16, 0.23, -0.16]),
+      add([0.045, 0.46, 0.045], [0.16, 0.23, -0.16]),
+      add([0.045, 0.46, 0.045], [-0.16, 0.23, 0.16]),
+      add([0.045, 0.46, 0.045], [0.16, 0.23, 0.16]),
+      add([0.05, 0.5, 0.045], [-0.18, 0.72, -0.18]),
+      add([0.05, 0.5, 0.045], [0.18, 0.72, -0.18]),
+      add([0.36, 0.09, 0.035], [0, 0.9, -0.18]),
+      add([0.36, 0.06, 0.03], [0, 0.72, -0.18]),
     ];
-    for (const [x, y, z, ry] of spots) {
-      const m = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.004, 0.26), printMat);
-      m.position.set(x, y, z);
-      m.rotation.y = ry;
-      this.wetPrintsGroup.add(m);
-    }
-    this.wetPrintsGroup.visible = false;
-    this.group.add(this.wetPrintsGroup);
+    const merged = BufferGeometryUtils.mergeGeometries(parts, false);
+    for (const g of parts) g.dispose();
+    const mesh = new THREE.Mesh(merged!, this._darkWoodIn);
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    this.chair.add(mesh);
+    this.group.add(this.chair);
+    this.setChair('home');
+    const offset = new THREE.Matrix4().makeTranslation(0, 0.3, 0);
+    const xf = new THREE.Matrix4();
+    this.collision.addDynamicBox({
+      id: 'keeper_chair',
+      halfExtents: new THREE.Vector3(0.21, 0.3, 0.21),
+      enabled: () => this.chair.visible && Math.abs(this.chair.rotation.z) < 0.1,
+      getMatrixWorld: () => {
+        this.chair.updateWorldMatrix(true, false);
+        return xf.multiplyMatrices(this.chair.matrixWorld, offset);
+      },
+    });
   }
 
-  public setAnomalyDay(day: number): void {
-    this.wetPrintsGroup.visible = day >= 2;
+  public setChair(where: 'home' | 'facing_bedroom' | 'middle' | 'fallen'): void {
+    const y = Lighthouse.FLOOR_Y;
+    const c = this.chair;
+    c.rotation.set(0, 0, 0);
+    if (where === 'home') {
+      c.position.set(-1.62, y, -1.62);
+      c.rotation.y = degToRad(138); // tucked under the log desk
+    } else if (where === 'facing_bedroom') {
+      c.position.set(0.05, y, -0.75);
+      c.rotation.y = Math.PI;
+    } else if (where === 'middle') {
+      c.position.set(0.1, y, 0.35);
+      c.rotation.y = 0;
+    } else {
+      c.position.set(-0.35, y + 0.2, -0.55);
+      c.rotation.set(0, degToRad(35), Math.PI / 2);
+    }
   }
 
   private makeOrdersSheetTexture(): THREE.CanvasTexture {
@@ -1567,6 +1606,10 @@ export class Lighthouse extends RoomKit {
     tex.colorSpace = THREE.SRGBColorSpace;
     tex.needsUpdate = true;
     return tex;
+  }
+
+  public get clockwork(): THREE.Object3D | undefined {
+    return this.clockworkWheel;
   }
 
   public setClockworkSpinning(spinning: boolean): void {
@@ -1635,6 +1678,10 @@ export class Lighthouse extends RoomKit {
     this.spotLight.target = target;
     this.beamGroup.add(this.spotLight);
 
+    this.opticLight = new THREE.PointLight(0xdfe8ee, 0, 11, 1.4);
+    this.opticLight.position.set(0, Lighthouse.TOP_Y + 2.75, 0);
+    this.group.add(this.opticLight);
+
     const beamMat = new THREE.MeshBasicMaterial({
       map: this.makeBeamTexture(),
       transparent: true,
@@ -1643,6 +1690,7 @@ export class Lighthouse extends RoomKit {
       depthWrite: false,
       fog: false,
     });
+    this.beamMat = beamMat;
     this.beamGroup.add(this.beamVisuals);
     for (const back of [0, Math.PI]) {
       for (const roll of [0, Math.PI / 2]) {
@@ -1693,7 +1741,7 @@ export class Lighthouse extends RoomKit {
 
     this.gateMesh = new THREE.Mesh(
       new THREE.CylinderGeometry(0.09, 0.07, 0.2, 8),
-      new THREE.MeshBasicMaterial({ color: 0xffd7a3 }),
+      new THREE.MeshBasicMaterial({ color: 0xd9e2e8 }),
     );
     this.gateMesh.position.set(0, -0.12, 0);
     this.gateLanternGroup.add(this.gateMesh);
@@ -1702,7 +1750,7 @@ export class Lighthouse extends RoomKit {
     this.gateCapMesh.position.set(0, -0.01, 0);
     this.gateLanternGroup.add(this.gateCapMesh);
 
-    this.gateLight = new THREE.PointLight(0xffb45e, 7.2, 12.5, 1.15);
+    this.gateLight = new THREE.PointLight(0xc6d2dc, 7.2, 12.5, 1.15);
     this.gateLight.position.set(0, -0.12, 0);
     this.gateLanternGroup.add(this.gateLight);
 
@@ -1727,7 +1775,8 @@ export class Lighthouse extends RoomKit {
   public isIndoors(worldPos: THREE.Vector3): boolean {
     if (this.isUnderground(worldPos)) return true;
     const p = this.group.worldToLocal(worldPos.clone());
-    if (p.y > Lighthouse.TOP_Y - 0.5 || p.y < -0.5) return false;
+    if (p.y > Lighthouse.TOP_Y - 0.5) return p.y < Lighthouse.TOP_Y + 3 && Math.hypot(p.x, p.z) < Lighthouse.LANTERN_R;
+    if (p.y < -0.5) return false;
     if (Math.hypot(p.x, p.z) < Lighthouse.R_IN + 0.5) return true;
     return (
       (Math.abs(p.x) < 1.45 && p.z < -2.6 && p.z > -6.2) ||
@@ -1740,19 +1789,57 @@ export class Lighthouse extends RoomKit {
     return new THREE.Vector3(0, Lighthouse.LANTERN_Y, 0).applyMatrix4(this.group.matrixWorld);
   }
 
-  public setBeam(on: boolean): void {
-    // Keep SpotLight visible=true and modulate intensity so GLSL programs never recompile
+  /** Lights or kills the great lamp. The clockwork is wound separately; an unwound beam stands still. */
+  public setLamp(on: boolean): void {
+    this.lampLit = on;
+    this.refreshLamp();
+  }
+
+  /** `strength` is how much dark there is for the beam to cut: 0 at noon, 1 at midnight. */
+  public setDarkness(strength: number): void {
+    this.beamStrength = strength;
+    this.sweepStrength = strength;
+    this.refreshLamp();
+  }
+
+  // Lights stay visible and only change intensity, so shaders never recompile mid-game.
+  private refreshLamp(): void {
+    const on = this.lampLit;
+    const k = 0.25 + 0.75 * this.beamStrength;
     this.beamVisuals.visible = on;
-    this.spotLight.intensity = on ? 18.0 : 0;
-    this.haloMesh.visible = on;
-    this.glowBelowMesh.visible = on;
-    this.clockworkSpinning = on;
-    this.glassMat.color.setHex(on ? 0xffffff : 0x45454a);
-    this.glassMat.emissive.setHex(on ? 0xffe4b8 : 0x000000);
-    this.glassMat.emissiveIntensity = on ? 1.15 : 0.0;
-    this.glazingMat.emissive.setHex(on ? 0xd9d9d9 : 0x000000);
-    this.glazingMat.emissiveIntensity = on ? 0.85 : 0.0;
-    this.glazingMat.opacity = on ? 0.68 : 0.3;
+    this.beamMat.opacity = k;
+    this.spotLight.intensity = on ? 34.0 * k : 0;
+    this.opticLight.intensity = on ? 2.3 : 0;
+    this.flameCore.visible = on;
+    (this.haloMesh.material as THREE.SpriteMaterial).opacity = k;
+    this.refreshHalo();
+    this.glassMat.color.setHex(on ? 0x8d979e : 0x45454a);
+    this.glassMat.emissive.setHex(on ? 0xe9f1f6 : 0x000000);
+    this.glassMat.emissiveIntensity = on ? 0.3 : 0.0;
+    this.glassMat.opacity = on ? 0.46 : 0.72;
+    this.glazingMat.emissive.setHex(on ? 0x9aa3ab : 0x000000);
+    this.glazingMat.emissiveIntensity = on ? 0.06 : 0.0;
+    this.glazingMat.opacity = on ? 0.34 : 0.3;
+  }
+
+  /** The glare belongs to whoever is outside looking up; from inside the room it would only be white. */
+  private refreshHalo(): void {
+    const show = this.lampLit && !this.viewerInLanternRoom;
+    this.haloMesh.visible = show;
+    this.glowBelowMesh.visible = show;
+  }
+
+  public setViewer(eye: THREE.Vector3): void {
+    const l = this.group.worldToLocal(this.viewerScratch.copy(eye));
+    const inside = l.y > Lighthouse.TOP_Y - 1.2 && Math.hypot(l.x, l.z) < Lighthouse.RAIL_R + 0.8;
+    if (inside === this.viewerInLanternRoom) return;
+    this.viewerInLanternRoom = inside;
+    this.refreshHalo();
+  }
+
+  public setSconces(level: number): void {
+    for (const l of this.sconceLights) l.intensity = 2.3 * level;
+    this.sconceGlass.color.setHex(0xcfd8df).multiplyScalar(0.12 + 0.88 * level);
   }
 
   public setPorch(on: boolean): void {
@@ -1762,8 +1849,10 @@ export class Lighthouse extends RoomKit {
     this.gateLight.intensity = on ? 7.2 : 0;
   }
 
-  public setWindowAtmosphere(presetName: 'day' | 'dusk' | 'night', horizonColor: THREE.Color): void {
-    const scale = presetName === 'night' ? 0.14 : presetName === 'dusk' ? 0.62 : 1.0;
+  private windowScale = 1;
+
+  public setWindowAtmosphere(scale: number, horizonColor: THREE.Color): void {
+    this.windowScale = scale;
     for (const w of this.windowSpotLights) {
       w.light.color.copy(horizonColor).lerp(new THREE.Color(0xffffff), 0.35);
       w.light.intensity = w.baseIntensity * scale;
@@ -1786,12 +1875,14 @@ export class Lighthouse extends RoomKit {
   }
 
   public update(delta: number, wind?: WindState): void {
-    const anyDoorMoved =
-      this.entranceDoor.update(delta) ||
-      this.stairDoor.update(delta) ||
-      this.bedroomDoor.update(delta) ||
-      this.store.update(delta);
-    if (anyDoorMoved) {
+    // Update every door before asking whether one moved: `||` would freeze all but the first.
+    const moved = [
+      this.entranceDoor.update(delta),
+      this.stairDoor.update(delta),
+      this.bedroomDoor.update(delta),
+      this.store.update(delta),
+    ];
+    if (moved.includes(true)) {
       this.markWindowShadowsDirty(2);
     }
     if (this.windowShadowDirtyFrames > 0) {
@@ -1818,8 +1909,18 @@ export class Lighthouse extends RoomKit {
         0.035 * Math.sin(this.tableLanternFlickerT * 21.0 + 1.2);
       this.tableLanternLight.intensity = 7.8 * f;
     }
-    if (this.beamVisuals.visible) {
+    if (this.lampLit && this.clockworkSpinning) {
       this.beamGroup.rotation.y -= 0.45 * delta;
+    }
+    // At night the beam comes round past each window and throws the mullions across the room.
+    for (const w of this.windowSpotLights) {
+      let sweep = 0;
+      if (this.lampLit && this.sweepStrength > 0.05) {
+        const az = Math.atan2(w.light.position.x, w.light.position.z);
+        const c = Math.abs(Math.cos(this.beamGroup.rotation.y - az));
+        sweep = Math.pow(c, 26) * 1.35 * this.sweepStrength;
+      }
+      w.light.intensity = w.baseIntensity * (this.windowScale + sweep);
     }
     if (this.clockworkWheel && this.clockworkSpinning) {
       this.clockworkWheel.rotation.z -= 1.4 * delta;

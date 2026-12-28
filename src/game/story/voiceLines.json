@@ -1,0 +1,46 @@
+{
+  "boat_1": { "text": "There you are. Hold on to something... the crossing's rough.", "gap": 1.2 },
+  "boat_2": { "text": "Two hours out, and not another sail. You'll get used to that.", "gap": 1.4 },
+  "boat_3": { "text": "Martin. I look after the lights, for the Board. This one's yours now.", "gap": 1.2 },
+  "boat_4": { "text": "Nobody lives out here. There are the other keepers... and you'll only ever know them by their lamps.", "gap": 1.0 },
+  "boat_5": { "text": "The tender sails when the sea allows it. And if the boat doesn't come... nobody comes.", "gap": 2.2 },
+  "boat_6": { "text": "The man before you? ... He kept a very tidy log.", "gap": 2.6 },
+  "boat_7": { "text": "There. That's your island.", "gap": 1.6 },
+  "boat_8": { "text": "Everything you need is on the cylinder. Play it when you're dry. Lamp lit by dark, every day. That's the whole of the job.", "gap": 1.0 },
+  "boat_9": { "text": "I'll be back on the fourth day, if I can land. Welcome to your light, keeper.", "gap": 0.8 },
+
+  "cyl_1": { "text": "Keeper's instructions. Northern Lighthouse Board. Nineteen hundred.", "gap": 0.9, "fx": "cylinder" },
+  "cyl_2": { "text": "You are now the keeper of this light.", "gap": 0.9, "fx": "cylinder" },
+  "cyl_3": { "text": "Each day, clean the lens. Fill the lamp, and trim the wick. Wind the clockwork. Then light it.", "gap": 0.8, "fx": "cylinder" },
+  "cyl_4": { "text": "Read the glass, and write the log. Write only what you have seen.", "gap": 0.9, "fx": "cylinder" },
+  "cyl_5": { "text": "The far lights may call you. Answer them. They are the only company you will have.", "gap": 1.1, "fx": "cylinder" },
+  "cyl_6": { "text": "If the boat does not come... no one comes.", "gap": 1.4, "fx": "cylinder" },
+  "cyl_7": { "text": "That is all. Keep the light.", "gap": 1.0, "fx": "cylinder" },
+  "cyl_8": { "text": "There is one keeper at this station.", "gap": 1.8, "fx": "cylinder", "speed": 0.8 },
+  "cyl_9": { "text": "There has only ever been one keeper at this station.", "gap": 2.4, "fx": "cylinder", "speed": 0.76 },
+  "cyl_10": { "text": "So do not answer him... when he calls you from the stair.", "gap": 1.0, "fx": "cylinder", "speed": 0.74 },
+
+  "d4_1": { "text": "Morning! I didn't think I'd get her alongside, in that swell.", "gap": 0.8, "speed": 0.97 },
+  "d4_2": { "text": "Oil, flour, a sack of coal. It's all down in the store for you.", "gap": 0.8 },
+  "d4_3": { "text": "You look well. Sleeping? ... No. Nobody does, the first week.", "gap": 1.0 },
+  "d4_4": { "text": "If the clockwork sticks, don't force it. Knock the frost off, then wind. It sticks for everyone.", "gap": 0.9 },
+  "d4_5": { "text": "I can't stay, the tide's turning. Three days. Keep her lit.", "gap": 0.6 },
+
+  "d7_1": { "text": "I'm only here a minute. There's weather coming. A bad one.", "gap": 0.9, "speed": 0.86 },
+  "d7_2": { "text": "The Board won't let us sail in it. So that's the last of me, until the relief on the fourteenth.", "gap": 0.9, "speed": 0.86 },
+  "d7_3": { "text": "You understand? Nobody lands here before the fourteenth. Nobody.", "gap": 1.6, "speed": 0.84 },
+  "d7_4": { "text": "The man before you... he wrote that I came and sat with him. Night after night. I was at home. I was in my bed.", "gap": 1.8, "speed": 0.82 },
+  "d7_5": { "text": "If you're lonely, talk to the lamp. Don't talk to the door.", "gap": 1.0, "speed": 0.84 },
+
+  "d9_1": { "text": "You were asleep. I didn't like to wake you.", "gap": 1.6, "speed": 0.82 },
+  "d9_2": { "text": "The sea's like glass this morning. We came straight in.", "gap": 1.8, "speed": 0.82 },
+  "d9_3": { "text": "I've left your stores below. Same place as always.", "gap": 1.6, "speed": 0.82 },
+  "d9_4": { "text": "You mustn't mind what you saw down there. It doesn't like the lantern, that's all.", "gap": 2.2, "speed": 0.78 },
+  "d9_5": { "text": "Go on up. I'll see myself out.", "gap": 0.6, "speed": 0.82 },
+
+  "d12_1": { "text": "You ran well, the other night. All those stairs.", "gap": 1.8, "speed": 0.78 },
+  "d12_2": { "text": "You should have looked behind you. He was so close, Christopher.", "gap": 2.2, "speed": 0.76 },
+  "d12_3": { "text": "You've been putting out two cups. I do like that.", "gap": 2.0, "speed": 0.78 },
+  "d12_4": { "text": "They'll be here soon. They'll want to know who kept the log.", "gap": 2.0, "speed": 0.77 },
+  "d12_5": { "text": "It isn't your hand, you know. Go down and look.", "gap": 0.6, "speed": 0.75 }
+}

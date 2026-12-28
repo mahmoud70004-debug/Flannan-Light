@@ -1,13 +1,13 @@
 import * as THREE from 'three';
 import { MeshBuilder, basisLookingAt } from './meshBuilder';
 import { Tex } from './tex';
-import type { CollisionWorld, InteractableTarget } from './physics';
-import { createPassiveInspectable, type PassiveInteractableHandle } from './interactables';
+import type { CollisionWorld } from './physics';
 
 export class StFlannanChapel {
   public group = new THREE.Group();
   private collision: CollisionWorld;
-  public inspectHandle?: PassiveInteractableHandle;
+  /** Top of the altar slab, in world space. */
+  public altar = new THREE.Vector3();
   public position: THREE.Vector3;
 
   constructor(collision: CollisionWorld, pos = new THREE.Vector3(22.0, 10.5, -26.0)) {
@@ -202,28 +202,6 @@ export class StFlannanChapel {
     this.group.add(darkStone.toMesh(darkStoneMat, true, true));
     this.group.add(turf.toMesh(turfMat, true, true));
 
-    // Register inspectable interaction for the altar
-    const anchor = new THREE.Object3D();
-    anchor.position.copy(worldPos).add(altarPos).add(new THREE.Vector3(0, 0.5, 0));
-    this.group.add(anchor);
-
-    this.inspectHandle = createPassiveInspectable({
-      id: 'st_flannan_altar',
-      prompt: 'Examine 7th-century Celtic altar',
-      position: worldPos.clone().add(altarPos).add(new THREE.Vector3(0, 0.5, 0)),
-      boxSize: new THREE.Vector3(1.2, 1.2, 1.2),
-      parent: this.group,
-      collision: this.collision,
-      sfx: 'page_turn',
-      onInteract: () => {
-        // Altar interaction handled via passive inspectable
-      },
-    });
-  }
-
-  public dispose(): void {
-    if (this.inspectHandle) {
-      this.inspectHandle.dispose();
-    }
+    this.altar.copy(worldPos).add(altarPos).add(new THREE.Vector3(0, 0.5, 0));
   }
 }

@@ -1,6 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { isFullscreen, toggleLandscapeFullscreen } from '../game/fullscreen';
-import { clearWatchProgress, loadWatchProgress } from '../game/gameEngine';
+import { clearWatchProgress, loadWatchProgress, progressForDay } from '../game/gameEngine';
+import { DAYS, LAST_DAY } from '../game/story/script';
+import type { SavedProgress } from '../game/story/stage';
 import { paletteName } from '../game/palettes';
 import type { GameSettings } from '../game/settings';
 import { TitleBackdropRenderer } from '../game/titleBackdrop';
@@ -21,7 +23,7 @@ import { SettingsModal } from './SettingsModal';
 interface TitleScreenProps {
   settings: GameSettings;
   onUpdateSettings: (next: GameSettings) => void;
-  onStart: (continueWatch: boolean) => void;
+  onStart: (continueWatch: boolean, startAt?: SavedProgress | null) => void;
 }
 
 export const TitleScreen: React.FC<TitleScreenProps> = ({
@@ -35,7 +37,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
   const [menuOpen, setMenuOpen] = useState(false);
   const [full, setFull] = useState(() => isFullscreen());
   const [saved, setSaved] = useState(() => loadWatchProgress());
-  const hasSavedWatch = saved.day > 1;
+  const hasSavedWatch = !saved.finished && (saved.day > 1 || saved.done.length > 0);
 
   useEffect(() => {
     document.body.dataset.state = 'title';
@@ -162,9 +164,9 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
           </div>
 
           <p className="font-mono-tabular text-[12px] sm:text-[14px] leading-[1.65] text-[#99a6b3] max-w-[38ch]">
-            Tend the lamp. Wind the clockwork.
+            Fourteen days. One lamp.
             <br />
-            Keep the log until the tender returns.
+            If the boat does not come, no one comes.
           </p>
 
           <div className="flex flex-col items-start gap-2 pt-2">
@@ -184,7 +186,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                   onClick={(e) => triggerStart(false, e)}
                   className="min-h-[44px] px-4 border border-white/25 bg-black/45 hover:bg-white/10 text-white/80 hover:text-white text-[12px] sm:text-[13px] font-mono-tabular whitespace-nowrap cursor-pointer transition-colors"
                 >
-                  New Watch
+                  Start again
                 </button>
               </div>
             ) : (
@@ -195,7 +197,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                 className="min-h-[44px] min-w-[220px] px-6 border border-white/45 bg-black/60 hover:bg-white/10 text-white text-[13px] sm:text-[14px] font-mono-tabular tracking-[0.06em] inline-flex items-center justify-start gap-4 whitespace-nowrap cursor-pointer transition-colors"
               >
                 <IconPlay className="w-3.5 h-3.5 fill-current text-white/75" />
-                <span>Begin Watch</span>
+                <span>Take the boat out</span>
               </button>
             )}
 
@@ -214,6 +216,8 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
           <div className="flex items-center gap-2 truncate">
             <span>Pottsfield Studio</span>
             <span aria-hidden="true">·</span>
+            <span>{__BUILD__}</span>
+            <span aria-hidden="true">·</span>
             <span>{paletteName(settings.palette)}</span>
             <span aria-hidden="true">·</span>
             <span>{settings.render_height}p</span>
@@ -229,7 +233,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
           onClick={() => setMenuOpen(false)}
         >
           <div
-            className="w-full max-w-[340px] bg-[#0c0e12] border border-white/25 p-5 flex flex-col gap-3 text-[#d8e0e7]"
+            className="w-full max-w-[400px] max-h-full overflow-y-auto touch-pan-y bg-[#0c0e12] border border-white/25 p-5 flex flex-col gap-3 text-[#d8e0e7]"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between border-b border-white/15 pb-2.5">
@@ -255,7 +259,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
               className="min-h-[42px] px-4 border border-white/40 bg-white/10 hover:bg-white/15 text-white text-[13px] font-mono-tabular inline-flex items-center justify-center gap-2 cursor-pointer"
             >
               <IconPlay className="w-3.5 h-3.5" />
-              <span>{hasSavedWatch ? `Resume Day ${saved.day}` : 'Begin Watch'}</span>
+              <span>{hasSavedWatch ? `Resume Day ${saved.day}` : 'Take the boat out'}</span>
             </button>
 
             <button
@@ -270,12 +274,42 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
               <span>Visual &amp; Audio Settings</span>
             </button>
 
+            {/* Any day can be opened directly while the game is being tested. */}
+            <div className="border-t border-white/15 pt-3">
+              <div className="text-[13px] text-white/60 mb-2">Open a day</div>
+              <div className="grid grid-cols-7 gap-1.5">
+                {Array.from({ length: LAST_DAY }, (_, i) => i + 1).map((d) => (
+                  <button
+                    key={d}
+                    type="button"
+                    title={DAYS[d].card}
+                    onClick={() => onStart(false, progressForDay(d))}
+                    className="min-h-[40px] border border-white/20 bg-black/40 hover:bg-white/10 text-white/85 text-[13px] font-mono-tabular cursor-pointer"
+                  >
+                    {d}
+                  </button>
+                ))}
+              </div>
+              <div className="grid grid-cols-2 gap-1.5 mt-1.5">
+                {[6, 10].map((d) => (
+                  <button
+                    key={d}
+                    type="button"
+                    onClick={() => onStart(false, progressForDay(d, true))}
+                    className="min-h-[40px] border border-white/20 bg-black/40 hover:bg-white/10 text-white/85 text-[13px] font-mono-tabular cursor-pointer"
+                  >
+                    Night {d}
+                  </button>
+                ))}
+              </div>
+            </div>
+
             {hasSavedWatch && (
               <button
                 type="button"
                 onClick={() => {
                   clearWatchProgress();
-                  setSaved({ day: 1, diaryEntries: {} });
+                  setSaved(loadWatchProgress());
                   setMenuOpen(false);
                 }}
                 className="min-h-[40px] px-4 border border-white/15 bg-black/40 hover:bg-white/10 text-white/65 hover:text-white text-[12px] font-mono-tabular inline-flex items-center justify-center gap-2 cursor-pointer"

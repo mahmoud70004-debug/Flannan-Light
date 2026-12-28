@@ -74,14 +74,8 @@ export class WindController {
     soundVolume: 0.5,
   };
 
-  public setAtmospherePreset(preset: 'day' | 'dusk' | 'night'): void {
-    if (preset === 'day') {
-      this.baseSpeed = 11.5;
-    } else if (preset === 'dusk') {
-      this.baseSpeed = 16.0;
-    } else {
-      this.baseSpeed = 22.0;
-    }
+  public setBase(metresPerSecond: number): void {
+    this.baseSpeed = metresPerSecond;
   }
 
   public update(delta: number): WindState {

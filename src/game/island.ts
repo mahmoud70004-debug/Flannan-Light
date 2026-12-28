@@ -65,7 +65,9 @@ export class Island {
   private skyDome!: THREE.Mesh;
   private bulbMat!: THREE.MeshBasicMaterial;
   private haloGroup = new THREE.Group();
+  private haloMat!: THREE.SpriteMaterial;
   private lampPoints: THREE.Vector3[] = [];
+  private rockMeshes: THREE.Mesh[] = [];
   private terrainMeshes: Array<{ mesh: THREE.Mesh }> = [];
 
   constructor(collision: CollisionWorld) {
@@ -110,6 +112,17 @@ export class Island {
       pts.push(v3(p).add(new THREE.Vector3(0, WALK_LIFT, 0)));
     }
     return pts;
+  }
+
+  /** Height of the highest rock under a point, stacks included. Null over open sea. Slow: use at load time. */
+  public surfaceY(x: number, z: number): number | null {
+    const ray = new THREE.Raycaster(new THREE.Vector3(x, 90, z), new THREE.Vector3(0, -1, 0), 0, 120);
+    let best: number | null = null;
+    for (const m of this.rockMeshes) {
+      const hit = ray.intersectObject(m, false)[0];
+      if (hit && hit.point.y > SEA_Y && (best === null || hit.point.y > best)) best = hit.point.y;
+    }
+    return best;
   }
 
   public topHeight(): number {
@@ -178,6 +191,7 @@ export class Island {
         mesh.material = islandMat;
         mesh.castShadow = true;
         mesh.receiveShadow = true;
+        this.rockMeshes.push(mesh);
         if (mesh.name.startsWith('Terrain')) {
           this.terrainMeshes.push({ mesh });
         }
@@ -555,13 +569,13 @@ export class Island {
     this.skyUniforms.uCloudDark.value = p.cloud_dark;
     this.skyUniforms.uCloudCover.value = p.cloud_cover;
     this.skyUniforms.uGlow.value = p.sky_glow;
-    this.skyUniforms.uNightStars.value = p.night ? 1.0 : 0.0;
+    this.skyUniforms.uNightStars.value = 0; // never a clear sky here
     this.seaUniforms.uFogColor.value.copy(p.fog);
     this.seaUniforms.uFogDensity.value = p.fog_density;
-    if (this.bulbMat) {
-      this.bulbMat.color.setRGB(p.night ? 1 : 0.55, p.night ? 1 : 0.55, p.night ? 1 : 0.55);
-    }
-    this.haloGroup.visible = p.night;
+    const lit = Math.max(0, (p.darkness - 0.35) / 0.65);
+    this.bulbMat?.color.setScalar(0.5 + 0.5 * lit);
+    this.haloMat?.color.setScalar(lit);
+    this.haloGroup.visible = lit > 0.02;
   }
 
   public setSeaFogDensity(density: number): void {
@@ -784,6 +798,7 @@ export class Island {
       depthWrite: false,
       fog: false,
     });
+    this.haloMat = hMat;
     for (const lp of this.lampPoints) {
       const sp = new THREE.Sprite(hMat);
       sp.position.copy(lp);
@@ -813,7 +828,7 @@ export class Island {
 
   private buildBoulders(): void {
     const b = new MeshBuilder(true);
-    const sph = new THREE.SphereGeometry(1, 12, 6);
+    const sph = new THREE.SphereGeometry(1, 14, 9);
     const posAttr = sph.getAttribute('position');
     const idx = sph.getIndex()!;
 
@@ -854,9 +869,9 @@ export class Island {
         nrm.normalize();
         const triCenter = new THREE.Vector3().add(p0).add(p1).add(p2).divideScalar(3).sub(centre);
         if (nrm.dot(triCenter) < 0) nrm.negate();
-        const n0 = nrm.clone().add(p0.clone().sub(centre).normalize()).normalize();
-        const n1 = nrm.clone().add(p1.clone().sub(centre).normalize()).normalize();
-        const n2 = nrm.clone().add(p2.clone().sub(centre).normalize()).normalize();
+        const n0 = nrm.clone().multiplyScalar(0.3).add(p0.clone().sub(centre).normalize()).normalize();
+        const n1 = nrm.clone().multiplyScalar(0.3).add(p1.clone().sub(centre).normalize()).normalize();
+        const n2 = nrm.clone().multiplyScalar(0.3).add(p2.clone().sub(centre).normalize()).normalize();
         b.tri(p0, p1, p2, n0, n1, n2);
       }
     }

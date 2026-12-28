@@ -166,7 +166,6 @@ export class StoreRoom extends RoomKit {
       const rotY = new THREE.Matrix4().makeRotationY(yaw);
       const worldXf = this.group.matrixWorld.clone().multiply(new THREE.Matrix4().makeTranslation(pos.x, pos.y, pos.z)).multiply(rotY);
       this.collision.addBox(new THREE.Vector3(0.4, 0.4, 0.78), new THREE.Vector3(0, 0, 0), worldXf);
-      this.interactableBox(`sack_${i}`, 'Inspect supply sack', new THREE.Vector3(0.42, 0.42, 0.8), pos, () => {});
     });
 
     this.propBox(new THREE.Vector3(1.3, 0.04, 1.9), new THREE.Vector3(1.98, 0.02, 0.35), this._darkWoodIn);
@@ -271,14 +270,6 @@ export class StoreRoom extends RoomKit {
     this.solid(new THREE.Vector3(0.18, 1.15, 0.18), new THREE.Vector3(cx + cw / 2 + 0.22, 0.575, cz), this._ironIn);
     this.propBox(new THREE.Vector3(0.06, 0.06, 0.32), new THREE.Vector3(cx + cw / 2 + 0.08, 0.95, cz), this._ironIn);
     this.propBox(new THREE.Vector3(0.04, 0.56, 0.04), new THREE.Vector3(cx + cw / 2 + 0.36, 1.05, cz), this._ironIn);
-    this.interactableBox(
-      'vault_cistern',
-      'Inspect rainwater cistern',
-      new THREE.Vector3(1.5, 1.3, 1.5),
-      new THREE.Vector3(cx, 0.65, cz),
-      () => {},
-    );
-
     // 2. Anthracite Coal Bunker & Shovel (southwest bay)
     const bx = xL + 0.85;
     const bz = zS - 0.72;
@@ -302,23 +293,7 @@ export class StoreRoom extends RoomKit {
     const tz = zS - 0.58;
     this.solid(new THREE.Vector3(0.95, 0.76, 0.62), new THREE.Vector3(tx, 0.382, tz), this._darkWoodIn);
     this.propBox(new THREE.Vector3(0.38, 0.02, 0.32), new THREE.Vector3(tx - 0.12, 0.78, tz), this._plasterIn);
-    this.interactableBox(
-      'vault_manifest',
-      'Inspect ballast & cistern log',
-      new THREE.Vector3(0.95, 0.9, 0.65),
-      new THREE.Vector3(tx, 0.55, tz),
-      () => {},
-    );
-
-    // Subtle warm cellar sconce illuminating the cistern & coal vault dimly
-    const sconceGlass = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.05, 0.04, 0.16, 8),
-      new THREE.MeshBasicMaterial({ color: 0xffcf84 }),
-    );
-    sconceGlass.position.set(annexCenterX + 0.1, 1.85, zS - 0.18);
-    const vaultLight = new THREE.PointLight(0xffa44a, 2.6, 8.5, 1.3);
-    vaultLight.position.set(annexCenterX + 0.1, 1.82, zS - 0.38);
-    this.group.add(sconceGlass, vaultLight);
+    // No lamp down here. Whatever is lit in the store, the keeper carried in.
   }
 
   public update(delta: number): boolean {

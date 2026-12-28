@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 
-const LOOPS = new Set(['sea', 'wind', 'rain', 'crackle', 'gull_loop']);
+const LOOPS = new Set(['sea', 'wind', 'rain', 'crackle', 'gull_loop', 'dread', 'room', 'oars', 'cylinder_noise', 'pen']);
 
 export function dbToGain(db: number): number {
   if (db <= -79) return 0;
@@ -24,8 +24,11 @@ function makeDistortionCurve(drive: number): Float32Array<ArrayBuffer> {
 }
 
 export interface PlayingSound {
-  stop: () => void;
+  /** Stops the sound, fading over `fadeSec` when given. */
+  stop: (fadeSec?: number) => void;
   setVolumeDb: (db: number) => void;
+  /** Glides to a level instead of jumping. */
+  fadeTo: (db: number, seconds: number) => void;
   setPosition?: (pos: THREE.Vector3) => void;
   onEnded?: (cb: () => void) => void;
 }
@@ -38,7 +41,30 @@ class SoundEngine {
   private loading = new Map<string, Promise<AudioBuffer | null>>();
   private crackleSrc: AudioBufferSourceNode | null = null;
   private activeLoops = new Set<AudioBufferSourceNode>();
-  public muted = false;
+  private mutedFlag = false;
+
+  /** Muting turns the output down; the loops keep running, so unmuting brings the whole island back. */
+  public get muted(): boolean {
+    return this.mutedFlag;
+  }
+
+  public set muted(value: boolean) {
+    this.mutedFlag = value;
+    if (this.ctx && this.masterGain) {
+      const g = this.masterGain.gain;
+      g.cancelScheduledValues(this.ctx.currentTime);
+      g.setTargetAtTime(value ? 0 : 1, this.ctx.currentTime, 0.04);
+    }
+  }
+
+  /** Silences everything while the page is hidden or the phone is locked. */
+  public suspend(): void {
+    if (this.ctx?.state === 'running') void this.ctx.suspend();
+  }
+
+  public resume(): void {
+    if (this.ctx?.state === 'suspended') void this.ctx.resume();
+  }
 
   public unlock(): void {
     if (!this.ctx) {
@@ -46,7 +72,7 @@ class SoundEngine {
       if (!AC) return;
       this.ctx = new AC();
       this.masterGain = this.ctx.createGain();
-      this.masterGain.gain.value = 1.0;
+      this.masterGain.gain.value = this.mutedFlag ? 0 : 1;
 
       const shaper = this.ctx.createWaveShaper();
       shaper.curve = makeDistortionCurve(0.05);
@@ -102,12 +128,13 @@ class SoundEngine {
           ? import.meta.env.BASE_URL
           : `${import.meta.env.BASE_URL}/`;
         const res = await fetch(`${base}assets/audio/${name}.ogg`);
-        if (!res.ok) return null;
+        if (!res.ok) throw new Error(`${name}: ${res.status}`);
         const arr = await res.arrayBuffer();
         const decoded = await ctx.decodeAudioData(arr);
         this.buffers.set(name, decoded);
         return decoded;
       } catch {
+        this.loading.delete(name); // let the next call try again
         return null;
       }
     })();
@@ -141,10 +168,6 @@ class SoundEngine {
   }
 
   public async play(name: string, volumeDb = 0, onEnded?: () => void): Promise<PlayingSound | null> {
-    if (this.muted) {
-      onEnded?.();
-      return null;
-    }
     this.unlock();
     const buf = await this.load(name);
     if (!buf || !this.ctx || !this.filmLowPass) {
@@ -165,20 +188,10 @@ class SoundEngine {
     };
     if (src.loop) this.activeLoops.add(src);
     src.start();
-    return {
-      stop: () => {
-        stopped = true;
-        this.activeLoops.delete(src);
-        try {
-          src.stop();
-        } catch {
-          // ignore
-        }
-      },
-      setVolumeDb: (db: number) => {
-        g.gain.value = dbToGain(db);
-      },
-    };
+    return this.handle(src, g, () => {
+      stopped = true;
+      this.activeLoops.delete(src);
+    });
   }
 
   public async playAt(
@@ -188,12 +201,12 @@ class SoundEngine {
     maxDist = 14.0,
     refDist = 2.5,
   ): Promise<PlayingSound | null> {
-    if (this.muted) return null;
     this.unlock();
     const buf = await this.load(name);
     if (!buf || !this.ctx || !this.filmLowPass) return null;
     const src = this.ctx.createBufferSource();
     src.buffer = buf;
+    src.loop = LOOPS.has(name);
     const g = this.ctx.createGain();
     g.gain.value = dbToGain(volumeDb);
 
@@ -210,22 +223,43 @@ class SoundEngine {
     src.connect(g);
     g.connect(panner);
     panner.connect(this.filmLowPass);
+    if (src.loop) {
+      this.activeLoops.add(src);
+      src.onended = () => this.activeLoops.delete(src);
+    }
     src.start();
     return {
-      stop: () => {
+      ...this.handle(src, g, () => this.activeLoops.delete(src)),
+      setPosition: (p: THREE.Vector3) => {
+        panner.positionX.value = p.x;
+        panner.positionY.value = p.y;
+        panner.positionZ.value = p.z;
+      },
+    };
+  }
+
+  private handle(src: AudioBufferSourceNode, g: GainNode, onStop: () => void): PlayingSound {
+    const ctx = this.ctx!;
+    return {
+      stop: (fadeSec = 0) => {
+        onStop();
         try {
-          src.stop();
+          if (fadeSec > 0) {
+            g.gain.setTargetAtTime(0, ctx.currentTime, fadeSec / 4);
+            src.stop(ctx.currentTime + fadeSec * 1.3);
+          } else {
+            src.stop();
+          }
         } catch {
-          // ignore
+          // already stopped
         }
       },
       setVolumeDb: (db: number) => {
         g.gain.value = dbToGain(db);
       },
-      setPosition: (p: THREE.Vector3) => {
-        panner.positionX.value = p.x;
-        panner.positionY.value = p.y;
-        panner.positionZ.value = p.z;
+      fadeTo: (db: number, seconds: number) => {
+        g.gain.cancelScheduledValues(ctx.currentTime);
+        g.gain.setTargetAtTime(dbToGain(db), ctx.currentTime, Math.max(seconds, 0.01) / 3);
       },
     };
   }
@@ -247,6 +281,17 @@ export const AudioEngine = new SoundEngine();
 export class WeatherSoundController {
   public rain = 0.25;
   public underground = false;
+  public indoors = false;
+  /** 0 = flat calm, 1 = full gale. */
+  public storm = 0.45;
+  /** 1 takes the whole weather away. Silence is the loudest thing this game has. */
+  public hush = 0;
+  private hushNow = 0;
+  private stormNow = 0.45;
+  private dreadSnd: PlayingSound | null = null;
+  /** 0..1, how close the low bed under everything is. */
+  public dread = 0;
+  private dreadNow = 0;
   public waveCrash = 0; // 0..1 synchronized to heavy cliff wave crash
   public seaProximity = 1.0; // 0.35..1.0 based on distance/height from surf
   private muffle = 0;
@@ -259,17 +304,20 @@ export class WeatherSoundController {
   private disposed = false;
 
   public async start(): Promise<void> {
-    const [sea, wind, rainSnd] = await Promise.all([
+    const [sea, wind, rainSnd, dreadSnd] = await Promise.all([
       AudioEngine.play('sea', -80),
       AudioEngine.play('wind', -80),
       AudioEngine.play('rain', -80),
+      AudioEngine.play('dread', -80),
     ]);
     if (this.disposed) {
       sea?.stop();
       wind?.stop();
       rainSnd?.stop();
+      dreadSnd?.stop();
       return;
     }
+    this.dreadSnd = dreadSnd;
     this.sea = sea;
     this.wind = wind;
     this.rainSnd = rainSnd;
@@ -320,29 +368,31 @@ export class WeatherSoundController {
   }
 
   public update(delta: number): void {
-    const target = this.underground ? 1 : 0;
+    const target = this.underground ? 1 : this.indoors ? 0.42 : 0;
     const step = delta * 1.5;
     if (this.muffle < target) this.muffle = Math.min(target, this.muffle + step);
     else if (this.muffle > target) this.muffle = Math.max(target, this.muffle - step);
 
-    const m = -18.0 * this.muffle;
-    const surgeBoost = this.waveCrash * 4.5 * this.seaProximity;
-    this.sea?.setVolumeDb(-6.0 + m + surgeBoost);
-    this.wind?.setVolumeDb(-11.0 + m * 1.2);
+    // Falls away fast, comes back slowly.
+    const hushRate = this.hush > this.hushNow ? 2.2 : 0.35;
+    this.hushNow += (this.hush - this.hushNow) * (1 - Math.exp(-hushRate * delta));
+    this.stormNow += (this.storm - this.stormNow) * (1 - Math.exp(-0.4 * delta));
+    this.dreadNow += (this.dread - this.dreadNow) * (1 - Math.exp(-0.7 * delta));
+    this.dreadSnd?.setVolumeDb(this.dreadNow < 0.01 ? -80 : linearToDb(this.dreadNow) - 5);
+
+    const m = -18.0 * this.muffle - 46 * this.hushNow;
+    const surgeBoost = this.waveCrash * 4.5 * this.seaProximity * (0.3 + this.stormNow);
+    this.sea?.setVolumeDb(-13.0 + this.stormNow * 11 + m + surgeBoost);
+    this.wind?.setVolumeDb(-24.0 + this.stormNow * 20 + m * 1.2);
     this.rainSnd?.setVolumeDb(linearToDb(Math.max(this.rain, 0.001)) - 4.0 + m * 1.3);
 
-    if (!this.crashSrc && !AudioEngine.muted) {
-      this.startCrashSynth();
-    }
+    if (!this.crashSrc) this.startCrashSynth();
     if (this.crashGain && this.crashFilter) {
-      if (AudioEngine.muted) {
-        this.crashGain.gain.value = 0;
-      } else {
-        const crash = Math.pow(Math.max(0, Math.min(1, this.waveCrash)), 1.35);
-        const targetDb = -26.0 + crash * 22.0 + m * 1.15 + linearToDb(Math.max(this.seaProximity, 0.25));
-        this.crashGain.gain.value = dbToGain(targetDb);
-        this.crashFilter.frequency.value = 260 + crash * 1450 * (1 - this.muffle * 0.65);
-      }
+      const crash = Math.pow(Math.max(0, Math.min(1, this.waveCrash)), 1.35);
+      const targetDb =
+        -30.0 + this.stormNow * 8 + crash * 22.0 + m * 1.15 + linearToDb(Math.max(this.seaProximity, 0.25));
+      this.crashGain.gain.value = dbToGain(targetDb);
+      this.crashFilter.frequency.value = 260 + crash * 1450 * (1 - this.muffle * 0.65);
     }
   }
 
@@ -351,6 +401,8 @@ export class WeatherSoundController {
     this.sea?.stop();
     this.wind?.stop();
     this.rainSnd?.stop();
+    this.dreadSnd?.stop();
+    this.dreadSnd = null;
     try {
       this.crashSrc?.stop();
     } catch {

@@ -57,8 +57,9 @@ export class PostProcessPipeline {
       flicker: { value: 0.022 },
       photo_levels: { value: 48 },
       rain: { value: 0.25 },
-      warm_tint: { value: new THREE.Vector3(1.26, 1.03, 0.68) },
       warm_gain: { value: 1.15 },
+      dread: { value: 0 },
+      eyelids: { value: 0 },
     };
 
     const mat = new THREE.ShaderMaterial({
@@ -96,8 +97,9 @@ export class PostProcessPipeline {
         uniform float flicker;
         uniform int photo_levels;
         uniform float rain;
-        uniform vec3 warm_tint;
         uniform float warm_gain;
+        uniform float dread;
+        uniform float eyelids;
 
         varying vec2 vUv;
 
@@ -152,6 +154,12 @@ export class PostProcessPipeline {
 
         float lumaOf(vec3 col) {
           return dot(col, vec3(0.299, 0.587, 0.114));
+        }
+
+        // Flame light has its own ramp. Tinting the blue palette only ever gave green.
+        vec3 lamplight(float v) {
+          float x = clamp(v, 0.0, 1.0);
+          return vec3(pow(x, 0.86) * 1.02, pow(x, 1.12) * 0.80, pow(x, 1.62) * 0.55);
         }
 
         float lumaAt(vec2 uv) {
@@ -239,7 +247,12 @@ export class PostProcessPipeline {
 
           // Smooth elliptical cinematic vignette framing
           vec2 dv = (vUv - 0.5) * vec2(1.42, 1.62);
-          lum *= 1.0 - vignette * smoothstep(0.28, 0.94, length(dv));
+          float vig = clamp(vignette + dread * 0.75, 0.0, 1.0);
+          lum *= 1.0 - vig * smoothstep(0.28 - dread * 0.2, 0.94 - dread * 0.26, length(dv));
+          if (eyelids > 0.0) {
+            float lid = (1.0 - eyelids) * 0.62 + 0.02 - 0.16 * eyelids * (dv.x * dv.x);
+            lum *= 1.0 - smoothstep(lid - 0.16, lid + 0.02, abs(vUv.y - 0.5)) ;
+          }
           lum *= 1.0 - edge_strength * smoothstep(edge_threshold, edge_threshold * 2.1, edge);
           lum = clamp(lum, 0.0, 1.0);
 
@@ -249,12 +262,13 @@ export class PostProcessPipeline {
           float bVal = bayer4(bx + by * 4);
 
           if (mode == 1) {
-            float g = (hash21(vec2(p) + floor(uTime * 12.0) * 17.0) - 0.5) * grain;
+            float g = (hash21(vec2(p) + floor(uTime * 12.0) * 17.0) - 0.5) * (grain + dread * 0.05);
             float t4 = (bVal + 0.5) / 16.0 - 0.5;
             float q = float(photo_levels - 1);
             float v = clamp(lum + g, 0.0, 1.0) * q + t4 * (dither_amount * 0.50);
             float warmMix = clamp(warm + warmBleed * 0.9, 0.0, 1.0);
-            vec3 graded = ramp(floor(v + 0.5) / q) * mix(vec3(1.0), warm_tint, warmMix);
+            float vq = floor(v + 0.5) / q;
+            vec3 graded = mix(ramp(vq), lamplight(vq), warmMix);
             // Preserve crisp shadow depth and cool slate separation
             vec3 naturalHint = mix(vec3(l), src, 0.24);
             gl_FragColor = vec4(mix(graded, graded * (0.86 + naturalHint * 0.22), 0.30), 1.0);
@@ -265,7 +279,7 @@ export class PostProcessPipeline {
             float lo = floor(v);
             int idx = int(lo) + ((v - lo) > threshold ? 1 : 0);
             idx = clamp(idx, 0, levels - 1);
-            gl_FragColor = vec4(tone(idx) * mix(vec3(1.0), warm_tint, warm), 1.0);
+            gl_FragColor = vec4(mix(tone(idx), lamplight(float(idx) / float(levels - 1)), warm), 1.0);
           }
         }
       `,
@@ -297,6 +311,9 @@ export class PostProcessPipeline {
 
   public render(renderer: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.Camera, timeSec: number): void {
     this.uniforms.uTime.value = timeSec;
+    // Count the whole frame, not just the final full-screen quad.
+    renderer.info.autoReset = false;
+    renderer.info.reset();
     renderer.setRenderTarget(this.target);
     renderer.clear();
     renderer.render(scene, camera);

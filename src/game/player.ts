@@ -23,6 +23,7 @@ export class PlayerController {
   public head = new THREE.Group();
   public camera: THREE.PerspectiveCamera;
   public lanternLight!: THREE.PointLight;
+  private flameMat!: THREE.MeshBasicMaterial;
   private lanternGroup = new THREE.Group();
   private lanternLightAnchor = new THREE.Group();
   private lanternActive = false;
@@ -31,6 +32,18 @@ export class PlayerController {
   private bobOffset = 0;
   private lanternPendulum = new HangingPendulum(0.55, 3.8, 0.08);
   private prevYaw = 0;
+  /** 1 = burning clear, 0 = out. Scenes guttering the flame drive this. */
+  public flame = 1;
+  /** When set, the camera leaves the body: the boat, the telescope, the last shots. */
+  public eye: THREE.Vector3 | null = null;
+  public baseFov = 72;
+  public fov = 72;
+  /** Slow handheld sway, for scenes where he sits or stands still. */
+  public sway = 0;
+  private swayT = 0;
+  private stepPhase = 0;
+  /** Fires on every footfall, in time with the head. */
+  public onStep?: () => void;
 
   constructor(scene: THREE.Scene, aspect: number) {
     this.camera = new THREE.PerspectiveCamera(72, aspect, 0.18, 280);
@@ -50,6 +63,8 @@ export class PlayerController {
 
     const iron = new THREE.MeshStandardMaterial({ color: new THREE.Color(0.08, 0.08, 0.08), roughness: 0.9 });
     const glass = new THREE.MeshBasicMaterial({ color: new THREE.Color(1.0, 0.72, 0.36) });
+
+    this.flameMat = glass;
 
     const addPart = (size: [number, number, number], pos: [number, number, number], mat: THREE.Material) => {
       const m = new THREE.Mesh(new THREE.BoxGeometry(size[0], size[1], size[2]), mat);
@@ -96,11 +111,14 @@ export class PlayerController {
   }
 
   public syncCamera(): void {
-    this.head.position.set(this.position.x, this.position.y + EYE_HEIGHT + this.bobOffset, this.position.z);
+    if (this.eye) this.head.position.copy(this.eye);
+    else this.head.position.set(this.position.x, this.position.y + EYE_HEIGHT + this.bobOffset, this.position.z);
     this.head.rotation.order = 'YXZ';
     this.head.rotation.y = this.yaw;
-    this.head.rotation.x = this.pitch;
-    this.head.rotation.z = this.roll;
+    const s = this.sway;
+    this.head.rotation.x = this.pitch + s * 0.006 * Math.sin(this.swayT * 0.83);
+    this.head.rotation.y += s * 0.007 * Math.sin(this.swayT * 0.61 + 1.3);
+    this.head.rotation.z = this.roll + s * 0.004 * Math.sin(this.swayT * 0.47);
   }
 
   public update(
@@ -110,10 +128,15 @@ export class PlayerController {
     wind?: WindState,
     indoors = false,
   ): void {
+    this.swayT += delta;
+    if (Math.abs(this.camera.fov - this.fov) > 0.01) {
+      this.camera.fov = THREE.MathUtils.damp(this.camera.fov, this.fov, 4.5, delta);
+      this.camera.updateProjectionMatrix();
+    }
     if (this.lanternActive) {
       this.lanternT += delta;
       this.lanternLight.intensity =
-        5.8 * (1.0 + 0.06 * Math.sin(this.lanternT * 8.0) + 0.04 * Math.sin(this.lanternT * 21.0 + 1.3));
+        5.8 * this.flame * (1.0 + 0.06 * Math.sin(this.lanternT * 8.0) + 0.04 * Math.sin(this.lanternT * 21.0 + 1.3));
       this.lanternGroup.position.y = -0.42 + Math.sin(this.lanternT * 2.1) * 0.006;
       this.lanternLightAnchor.position.set(this.lanternGroup.position.x, this.lanternGroup.position.y + 0.02, -0.72);
 
@@ -132,6 +155,7 @@ export class PlayerController {
 
       this.lanternPendulum.update(delta, windForceX, windForceZ, impulseX, impulseZ);
       this.lanternGroup.quaternion.copy(this.lanternPendulum.getQuat());
+      this.flameMat.color.setRGB(1.0, 0.72, 0.36).multiplyScalar(0.1 + 0.9 * this.flame);
     }
     this.prevYaw = this.yaw;
 
@@ -153,15 +177,33 @@ export class PlayerController {
 
       const moving = this.onFloor && Math.hypot(this.velocity.x, this.velocity.z) > 0.25;
       if (moving) {
-        this.bobT += delta * 7.2;
+        this.bobT += delta * 12.2;
         const targetBob = Math.sin(this.bobT) * 0.022;
+        const phase = Math.floor((this.bobT + Math.PI / 2) / (Math.PI * 2));
+        if (phase !== this.stepPhase) {
+          this.stepPhase = phase;
+          this.onStep?.();
+        }
         this.bobOffset += (targetBob - this.bobOffset) * Math.min(1, delta * 12);
-        this.lanternGroup.position.x = 0.34 + Math.cos(this.bobT * 0.5) * 0.012;
+        this.lanternGroup.position.x = 0.34 + Math.cos(this.bobT * 0.5) * 0.009;
       } else {
         this.bobOffset *= Math.max(0, 1 - delta * 8);
       }
       this.roll *= Math.max(0, 1 - delta * 8);
     }
+    this.syncCamera();
+  }
+
+  /** Turns the view toward a point; k is how much of the way to go this frame. */
+  public turnToward(p: THREE.Vector3, k: number): void {
+    const from = this.eye ?? this.head.position;
+    const dx = p.x - from.x;
+    const dz = p.z - from.z;
+    const wantYaw = Math.atan2(-dx, -dz);
+    const wantPitch = Math.atan2(p.y - from.y, Math.hypot(dx, dz));
+    const dy = Math.atan2(Math.sin(wantYaw - this.yaw), Math.cos(wantYaw - this.yaw));
+    this.yaw += dy * k;
+    this.pitch += (THREE.MathUtils.clamp(wantPitch, -PITCH_LIMIT, PITCH_LIMIT) - this.pitch) * k;
     this.syncCamera();
   }
 

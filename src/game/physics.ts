@@ -20,7 +20,25 @@ export interface InteractableTarget {
   object3D: THREE.Object3D;
   boxSize: THREE.Vector3;
   boxOffset?: THREE.Vector3;
+  /** False hides the target from the player entirely. */
+  enabled?: () => boolean;
   blocksMovement?: boolean;
+  /** Work that is done by holding the button instead of pressing it once. */
+  hold?: () => HoldStep | null;
+}
+
+export interface HoldStep {
+  /** Seconds of work in one cycle. */
+  seconds: number;
+  /** Cycles that each need a fresh press: hold, let go, hold again. */
+  cycles?: number;
+  /** Shown while the button must be let go between cycles. */
+  releasePrompt?: string;
+  onStart?: () => void;
+  onTick?: (progress: number, delta: number) => void;
+  onCycle?: (done: number) => void;
+  onStop?: () => void;
+  onDone: () => void;
 }
 
 const CELL_SIZE = 2.0;
@@ -463,6 +481,23 @@ export class CollisionWorld {
     return { onFloor, floorNormalY: bestFloorNormalY };
   }
 
+  /** Distance to the first solid surface along a ray, or null when nothing is in the way. */
+  public raycastSolid(origin: THREE.Vector3, dir: THREE.Vector3, maxDist: number): number | null {
+    _mid.copy(origin).addScaledVector(dir, maxDist * 0.5);
+    let best: number | null = null;
+    for (const tri of this.queryNearby(_mid.x, _mid.z, maxDist * 0.5 + 1.0, this.scratchRay)) {
+      if (!tri.occludes) continue;
+      const t = rayTriangleIntersect(origin, dir, tri.a, tri.b, tri.c, best ?? maxDist);
+      if (t !== null && t < (best ?? maxDist)) best = t;
+    }
+    for (const box of this.dynamicBoxes) {
+      if (box.enabled && !box.enabled()) continue;
+      const t = rayOBBIntersect(origin, dir, box.getMatrixWorld(), box.halfExtents, best ?? maxDist);
+      if (t !== null && t < (best ?? maxDist)) best = t;
+    }
+    return best;
+  }
+
   public raycastInteractable(origin: THREE.Vector3, dir: THREE.Vector3, maxDist: number): InteractableTarget | null {
     let wallDist = maxDist;
     _mid.copy(origin).addScaledVector(dir, maxDist * 0.5);
@@ -478,6 +513,7 @@ export class CollisionWorld {
     let bestTarget: InteractableTarget | null = null;
     let bestDist = wallDist + 0.16;
     for (const item of this.interactables) {
+      if (item.enabled && !item.enabled()) continue;
       item.object3D.updateWorldMatrix(true, false);
       _obbMat.copy(item.object3D.matrixWorld);
       if (item.boxOffset) {

@@ -2,12 +2,9 @@ import React, { useEffect, useRef, useState } from 'react';
 import { AudioEngine } from '../game/audio';
 import { getAdaptiveViewportSize, isFullscreen, toggleLandscapeFullscreen } from '../game/fullscreen';
 import { FlannanGameEngine, type HudSnapshot } from '../game/gameEngine';
-import { getDailyWeatherSpec } from '../game/interactables';
 import type { GameSettings } from '../game/settings';
+import type { SavedProgress } from '../game/story/stage';
 import {
-  IconBeacon,
-  IconClose,
-  IconDocument,
   IconExitDoor,
   IconFullscreenEnter,
   IconFullscreenExit,
@@ -21,12 +18,12 @@ import {
   IconSoundOn,
 } from './Icons';
 import { SettingsModal } from './SettingsModal';
-import { TaskModals, type ActiveModalRequest } from './TaskModals';
+import { DayCard, HoldRing, InkPage, JournalModal, SignalPanel } from './StoryOverlays';
 
 interface GameViewProps {
   settings: GameSettings;
   continueWatch: boolean;
-  skipPrologue?: boolean;
+  startAt?: SavedProgress | null;
   onUpdateSettings: (next: GameSettings) => void;
   onExitToMenu: () => void;
 }
@@ -34,33 +31,39 @@ interface GameViewProps {
 const DEADZONE = 0.12;
 const LEFT_ZONE = 0.42;
 
-const PROLOGUE_STANZAS: Array<{ heading: string; lines: string[]; cta?: string }> = [
-  {
-    heading: 'The Landing · 1900',
-    lines: ['The boat has left the Sound. No sail will return until the storm breaks.'],
-  },
-  {
-    heading: 'The Dark Tower',
-    lines: [
-      'Climb the cliff stairs to the white lighthouse. Light the oil lamp on the entrance table—inside it is dark.',
-    ],
-  },
-  {
-    heading: 'Your Watch',
-    lines: [
-      'Read the Standing Orders, check the wall barometer, and tend the lens, oil burner, and clockwork each day.',
-    ],
-  },
-  {
-    heading: 'The Cellar Bolt',
-    lines: ['Keep the oil-store door shut and bolted behind you. Do not leave the latch open overnight.'],
-  },
-  {
-    heading: 'Keep the Light',
-    lines: ['Trim the wick and keep the flame alive. While the beam turns, the dark stays outside the glass.'],
-    cta: 'Tap to step ashore',
-  },
-];
+const BAR_BUTTON =
+  'min-h-[40px] min-w-[40px] px-2.5 bg-black/35 hover:bg-white/10 border border-white/20 text-white/75 text-[12px] font-mono-tabular inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors';
+const MENU_BUTTON =
+  'min-h-[42px] px-4 bg-black/45 hover:bg-white/10 border border-white/20 text-white/85 font-mono-tabular text-[13px] inline-flex items-center gap-2.5 cursor-pointer transition-colors';
+
+const EMPTY_HUD: HudSnapshot = {
+  ready: false,
+  fps: 60,
+  worstMs: 16,
+  drawCalls: 0,
+  tris: 0,
+  info: '',
+  day: 1,
+  objective: '',
+  remaining: [],
+  prompt: '',
+  canInteract: false,
+  hold: null,
+  holdCycle: 0,
+  holdCycles: 1,
+  subtitle: null,
+  fade: { opacity: 1, seconds: 0 },
+  card: null,
+  page: null,
+  signal: null,
+  scope: false,
+  letterbox: false,
+  skippable: false,
+  playing: false,
+  diary: [],
+  papers: [],
+  exit: false,
+};
 
 function getControlGeometry(vw: number, vh: number) {
   const minDim = Math.min(vw, vh);
@@ -79,7 +82,7 @@ function getControlGeometry(vw: number, vh: number) {
 export const GameView: React.FC<GameViewProps> = ({
   settings,
   continueWatch,
-  skipPrologue: skipPrologueOnBoot = false,
+  startAt = null,
   onUpdateSettings,
   onExitToMenu,
 }) => {
@@ -87,33 +90,8 @@ export const GameView: React.FC<GameViewProps> = ({
   const mountRef = useRef<HTMLDivElement | null>(null);
   const engineRef = useRef<FlannanGameEngine | null>(null);
 
-  const [hud, setHud] = useState<HudSnapshot>({
-    fps: 60,
-    worstMs: 16,
-    drawCalls: 0,
-    tris: 0,
-    info: '',
-    objective: 'Day 1',
-    prompt: '',
-    canInteract: false,
-    subtitle: null,
-    fadeOpacity: 1,
-    fadeInstant: true,
-    prologueActive: !continueWatch && !skipPrologueOnBoot,
-    modalEvent: null,
-    weather: getDailyWeatherSpec(1),
-    barometerChecked: false,
-    sleeping: false,
-    day: 1,
-    diaryNotice: false,
-    diaryEntries: {},
-  });
-
-  const [stanzaIdx, setStanzaIdx] = useState(0);
-  const [stanzaVisible, setStanzaVisible] = useState(false);
-  const [activeModal, setActiveModal] = useState<ActiveModalRequest | null>(null);
+  const [hud, setHud] = useState<HudSnapshot>(EMPTY_HUD);
   const [diaryOpen, setDiaryOpen] = useState(false);
-  const [selectedDiaryDay, setSelectedDiaryDay] = useState<number | null>(null);
   const [pauseOpen, setPauseOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [full, setFull] = useState(() => isFullscreen());
@@ -125,8 +103,7 @@ export const GameView: React.FC<GameViewProps> = ({
     return getControlGeometry(width, height);
   });
 
-  const lastModalSeqRef = useRef(0);
-  const stanzaLockRef = useRef(false);
+  const usePointerRef = useRef<number | null>(null);
 
   const stickRef = useRef<{
     id: number | null;
@@ -155,59 +132,49 @@ export const GameView: React.FC<GameViewProps> = ({
   });
   const keysRef = useRef(new Set<string>());
   const pauseRef = useRef(false);
-  pauseRef.current = pauseOpen || diaryOpen || settingsOpen || activeModal !== null || hud.prologueActive;
+  const paused = pauseOpen || diaryOpen || settingsOpen;
+  pauseRef.current = paused;
+  const overlaysRef = useRef({ settings: false, diary: false, pause: false, diaryCount: 0 });
+  overlaysRef.current = {
+    settings: settingsOpen,
+    diary: diaryOpen,
+    pause: pauseOpen,
+    diaryCount: hud.diary.length + hud.papers.length,
+  };
 
   useEffect(() => {
     document.body.dataset.state = pauseOpen || settingsOpen ? 'paused' : 'playing';
   }, [pauseOpen, settingsOpen]);
 
+  // Pausing stops game time, the story and every sound, and lets go of whatever was held.
   useEffect(() => {
-    if (hud.modalEvent && hud.modalEvent.seq > lastModalSeqRef.current) {
-      lastModalSeqRef.current = hud.modalEvent.seq;
+    engineRef.current?.setPaused(paused);
+    if (paused) {
+      keysRef.current.clear();
+      stickRef.current.id = null;
+      usePointerRef.current = null;
       if (document.pointerLockElement) document.exitPointerLock();
-      setActiveModal({ kind: hud.modalEvent.kind, taskId: hud.modalEvent.taskId });
     }
-  }, [hud.modalEvent]);
+  }, [paused]);
+
+  // A phone call, a locked screen or another tab: pause rather than play on unheard.
+  useEffect(() => {
+    const onHide = () => {
+      if (document.hidden && !overlaysRef.current.settings && !overlaysRef.current.diary) setPauseOpen(true);
+    };
+    document.addEventListener('visibilitychange', onHide);
+    return () => document.removeEventListener('visibilitychange', onHide);
+  }, []);
 
   useEffect(() => {
-    if (!hud.prologueActive) return;
-    setStanzaVisible(false);
-    const showTimer = window.setTimeout(() => {
-      setStanzaVisible(true);
-      stanzaLockRef.current = false;
-    }, 100);
-    return () => window.clearTimeout(showTimer);
-  }, [stanzaIdx, hud.prologueActive]);
-
-  const advancePrologue = () => {
-    if (!hud.prologueActive || stanzaLockRef.current) return;
-    AudioEngine.unlock();
-    if (!stanzaVisible) {
-      setStanzaVisible(true);
-      return;
-    }
-    stanzaLockRef.current = true;
-    setStanzaVisible(false);
-    window.setTimeout(() => {
-      if (stanzaIdx < PROLOGUE_STANZAS.length - 1) {
-        setStanzaIdx((prev) => prev + 1);
-      } else {
-        engineRef.current?.finishPrologue();
-        stanzaLockRef.current = false;
-      }
-    }, 340);
-  };
-
-  const skipPrologue = () => {
-    AudioEngine.unlock();
-    engineRef.current?.finishPrologue();
-  };
+    if (hud.exit) onExitToMenu();
+  }, [hud.exit]);
 
   useEffect(() => {
     const el = mountRef.current;
     const rootEl = rootRef.current;
     if (!el) return;
-    const engine = new FlannanGameEngine(el, settings, continueWatch, setHud);
+    const engine = new FlannanGameEngine(el, settings, continueWatch, setHud, startAt);
     engineRef.current = engine;
 
     const settleTimers: number[] = [];
@@ -275,23 +242,22 @@ export const GameView: React.FC<GameViewProps> = ({
       if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'].includes(e.code)) {
         e.preventDefault();
       }
+      const open = overlaysRef.current;
       if (!e.repeat && e.code === 'Escape') {
-        if (document.pointerLockElement) {
-          document.exitPointerLock();
-        } else {
-          setActiveModal(null);
-          setDiaryOpen(false);
-          setSettingsOpen(false);
-          setPauseOpen((prev) => !prev);
-        }
+        // One layer at a time: settings, then the journal, then the pause menu.
+        if (open.settings) setSettingsOpen(false);
+        else if (open.diary) setDiaryOpen(false);
+        else if (open.pause) setPauseOpen(false);
+        else setPauseOpen(true);
+        return;
+      }
+      if (!e.repeat && e.code === 'KeyJ' && !open.settings && !open.pause) {
+        setDiaryOpen(!open.diary && open.diaryCount > 0);
         return;
       }
       if (pauseRef.current) return;
-      if (!e.repeat && e.code === 'KeyE') {
+      if (!e.repeat && ['KeyE', 'Enter', 'Space'].includes(e.code)) {
         engine.interactPressed();
-      }
-      if (!e.repeat && e.code === 'KeyJ') {
-        setDiaryOpen((prev) => !prev);
       }
       keysRef.current.add(e.code);
       syncKeyboardMove();
@@ -299,6 +265,7 @@ export const GameView: React.FC<GameViewProps> = ({
 
     const onKeyUp = (e: KeyboardEvent) => {
       keysRef.current.delete(e.code);
+      if (['KeyE', 'Enter', 'Space'].includes(e.code)) engine.interactReleased();
       syncKeyboardMove();
     };
 
@@ -308,6 +275,19 @@ export const GameView: React.FC<GameViewProps> = ({
       }
     };
 
+    const onBlur = () => {
+      keysRef.current.clear();
+      engine.moveInput.set(0, 0);
+      engine.interactReleased();
+    };
+
+    // Losing pointer lock is how the browser reports Esc while playing with a mouse.
+    const onLockChange = () => {
+      if (!document.pointerLockElement && !pauseRef.current && document.hasFocus()) setPauseOpen(true);
+    };
+
+    window.addEventListener('blur', onBlur);
+    document.addEventListener('pointerlockchange', onLockChange);
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
     document.addEventListener('mousemove', onMouseMove);
@@ -320,6 +300,8 @@ export const GameView: React.FC<GameViewProps> = ({
       window.removeEventListener('orientationchange', handleTransitionResize);
       document.removeEventListener('fullscreenchange', handleTransitionResize);
       document.removeEventListener('webkitfullscreenchange', handleTransitionResize);
+      window.removeEventListener('blur', onBlur);
+      document.removeEventListener('pointerlockchange', onLockChange);
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
       document.removeEventListener('mousemove', onMouseMove);
@@ -335,25 +317,13 @@ export const GameView: React.FC<GameViewProps> = ({
     engineRef.current?.applySettings(settings);
   }, [settings]);
 
-  useEffect(() => {
-    if (!hud.prologueActive) return;
-    const onPrologueKey = (e: KeyboardEvent) => {
-      if (pauseOpen || settingsOpen) return;
-      if (!e.repeat && (e.code === 'Space' || e.code === 'Enter' || e.code === 'ArrowRight')) {
-        e.preventDefault();
-        advancePrologue();
-      }
-    };
-    window.addEventListener('keydown', onPrologueKey);
-    return () => window.removeEventListener('keydown', onPrologueKey);
-  });
-
   const showTouchControls =
-    !hud.prologueActive &&
-    !pauseOpen &&
-    !diaryOpen &&
-    activeModal === null &&
-    !settingsOpen &&
+    hud.playing &&
+    !paused &&
+    !hud.page &&
+    !hud.signal &&
+    !hud.scope &&
+    !hud.letterbox &&
     (settings.touch_controls === 'on' || (settings.touch_controls === 'auto' && hasUsedTouch));
 
   const toLocalXY = (clientX: number, clientY: number) => {
@@ -381,7 +351,16 @@ export const GameView: React.FC<GameViewProps> = ({
 
     const { x, y } = toLocalXY(e.clientX, e.clientY);
 
-    if (showTouchControls && Math.hypot(x - geom.btnX, y - geom.btnY) <= geom.buttonRadius + 10) {
+    // A page or the signal lamp takes the whole screen as its button.
+    if (hud.page || hud.signal || (hud.card && hud.canInteract)) {
+      usePointerRef.current = e.pointerId;
+      engineRef.current?.interactPressed();
+      safeCapturePointer(e.currentTarget as HTMLDivElement, e.pointerId);
+      return;
+    }
+
+    if (showTouchControls && Math.hypot(x - geom.btnX, y - geom.btnY) <= geom.buttonRadius + 14) {
+      usePointerRef.current = e.pointerId;
       engineRef.current?.interactPressed();
       safeCapturePointer(e.currentTarget as HTMLDivElement, e.pointerId);
       return;
@@ -465,42 +444,22 @@ export const GameView: React.FC<GameViewProps> = ({
       });
       engineRef.current?.moveInput.set(0, 0);
     }
+    if (usePointerRef.current === e.pointerId) {
+      usePointerRef.current = null;
+      engineRef.current?.interactReleased();
+    }
     if (lookPointerRef.current.id === e.pointerId) {
       lookPointerRef.current.id = null;
     }
   };
 
-  const diaryDays = Object.keys(hud.diaryEntries)
-    .map(Number)
-    .sort((a, b) => a - b);
-  const activeDiaryDay =
-    selectedDiaryDay !== null && hud.diaryEntries[selectedDiaryDay] !== undefined
-      ? selectedDiaryDay
-      : diaryDays[diaryDays.length - 1];
-
-  const openDiary = () => {
-    if (document.pointerLockElement) document.exitPointerLock();
-    setSelectedDiaryDay(diaryDays[diaryDays.length - 1] ?? null);
-    setDiaryOpen(true);
-  };
-
-  const openOrdersFromMenu = () => {
-    if (document.pointerLockElement) document.exitPointerLock();
-    setPauseOpen(false);
-    setActiveModal({ kind: 'orders', taskId: null });
-  };
-
-  const openMenu = () => {
-    if (document.pointerLockElement) document.exitPointerLock();
-    setPauseOpen(true);
-  };
-
-  const promptBottomPx = showTouchControls ? Math.max(94, Math.min(132, Math.round(geom.vh * 0.25))) : 78;
-  const currentStanza = PROLOGUE_STANZAS[stanzaIdx] ?? PROLOGUE_STANZAS[PROLOGUE_STANZAS.length - 1];
+  const openMenu = () => setPauseOpen(true);
+  const journalCount = hud.diary.length + hud.papers.length;
+  const promptBottomPx = showTouchControls ? Math.max(88, Math.min(124, Math.round(geom.vh * 0.235))) : 78;
+  const overlayText = hud.page !== null || hud.signal !== null || hud.card !== null;
 
   return (
     <div ref={rootRef} className="relative w-full h-full bg-black overflow-hidden select-none">
-      {/* 3D WebGL Canvas Mount */}
       <div
         ref={mountRef}
         onPointerDown={handlePointerDown}
@@ -510,182 +469,110 @@ export const GameView: React.FC<GameViewProps> = ({
         className="absolute inset-0 w-full h-full touch-none"
       />
 
-      {/* Cinematic letterbox bars during night sleep transitions */}
-      <div
-        className={`pointer-events-none absolute top-0 left-0 right-0 bg-black z-35 transition-transform duration-700 ${
-          hud.sleeping ? 'h-7 sm:h-10 translate-y-0' : 'h-7 sm:h-10 -translate-y-full'
-        }`}
-      />
-      <div
-        className={`pointer-events-none absolute bottom-0 left-0 right-0 bg-black z-35 transition-transform duration-700 ${
-          hud.sleeping ? 'h-7 sm:h-10 translate-y-0' : 'h-7 sm:h-10 translate-y-full'
-        }`}
-      />
-
-      {/* Compact Black-Screen Cinematic Old English Prologue */}
-      {hud.prologueActive && (
+      {/* The brass tube around the telescope's glass */}
+      {hud.scope && (
         <div
-          role="button"
-          tabIndex={0}
-          onClick={advancePrologue}
-          className="absolute inset-0 z-40 bg-black flex flex-col items-center justify-center px-6 sm:px-12 pt-10 pb-16 sm:pb-20 cursor-pointer"
-        >
-          <div
-            className={`max-w-[500px] w-full text-center flex flex-col items-center gap-3 transition-all duration-[1150ms] ease-out ${
-              stanzaVisible ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-1.5'
-            }`}
-          >
-            <div className="font-blackletter text-[17px] sm:text-[22px] tracking-[0.05em] text-white/75">
-              {currentStanza.heading}
-            </div>
-            <div className="w-16 h-px bg-white/25" />
-            <div className="flex flex-col gap-2">
-              {currentStanza.lines.map((line, idx) => (
-                <p
-                  key={idx}
-                  className="font-old-english text-[14px] sm:text-[18px] leading-[1.55] text-[#f5f4f0] tracking-[0.01em]"
-                >
-                  {idx === 0 ? (
-                    <>
-                      <span className="font-blackletter text-[20px] sm:text-[26px] leading-none mr-0.5 text-white">
-                        {line.charAt(0)}
-                      </span>
-                      {line.slice(1)}
-                    </>
-                  ) : (
-                    line
-                  )}
-                </p>
-              ))}
-            </div>
-          </div>
-
-          <div
-            className={`pointer-events-none absolute left-1/2 -translate-x-1/2 text-center transition-opacity duration-[900ms] delay-250 ${
-              stanzaVisible ? 'opacity-100' : 'opacity-0'
-            }`}
-            style={{ bottom: 'max(0.95rem, calc(env(safe-area-inset-bottom, 0px) + 0.75rem))' }}
-          >
-            <div className="font-mono-tabular text-[11px] sm:text-[12px] tracking-[0.18em] uppercase text-white/60">
-              {currentStanza.cta ?? 'Tap to continue'}
-            </div>
-            <div className="mt-1.5 flex items-center justify-center gap-1.5">
-              {PROLOGUE_STANZAS.map((_, i) => (
-                <span
-                  key={i}
-                  className={`h-1 transition-all duration-500 ${
-                    i === stanzaIdx ? 'w-4 bg-white/75' : i < stanzaIdx ? 'w-1.5 bg-white/35' : 'w-1.5 bg-white/15'
-                  }`}
-                />
-              ))}
-            </div>
-          </div>
-        </div>
+          className="pointer-events-none absolute inset-0 z-15"
+          style={{
+            background:
+              'radial-gradient(circle at 50% 50%, transparent 0, transparent 41vh, rgba(2,4,6,0.75) 42.5vh, #010203 45vh)',
+          }}
+        />
       )}
 
-      {/* Minimal Crosshair */}
-      {!hud.prologueActive && !pauseOpen && !diaryOpen && activeModal === null && (
+      {/* Letterbox for the scenes that are not his to control */}
+      {(['top', 'bottom'] as const).map((side) => (
+        <div
+          key={side}
+          className="pointer-events-none absolute left-0 right-0 bg-black z-25 transition-transform duration-[1400ms]"
+          style={{
+            [side]: 0,
+            height: '10.5%',
+            transform: hud.letterbox ? 'none' : `translateY(${side === 'top' ? '-101%' : '101%'})`,
+          }}
+        />
+      ))}
+
+      {/* Crosshair */}
+      {hud.playing && !paused && !overlayText && !hud.scope && !hud.letterbox && (
         <div className="pointer-events-none absolute inset-0 flex items-center justify-center z-10">
-          <div
-            className={`rounded-full transition-all duration-150 ${
-              hud.canInteract
-                ? 'w-2.5 h-2.5 bg-white ring-4 ring-white/20'
-                : 'w-1.5 h-1.5 bg-white/65'
-            }`}
-          />
+          {hud.hold !== null ? (
+            <HoldRing value={hud.hold} cycle={hud.holdCycle} cycles={hud.holdCycles} />
+          ) : (
+            <div
+              className={`rounded-full transition-all duration-150 ${
+                hud.canInteract ? 'w-2 h-2 bg-white ring-4 ring-white/20' : 'w-1 h-1 bg-white/55'
+              }`}
+            />
+          )}
         </div>
       )}
 
-      {/* Minimal Top Header Bar aligned with Title Screen aesthetic */}
+      {/* Top bar: what is left to do, and three quiet buttons */}
       <div
         className="pointer-events-none absolute left-4 right-4 sm:left-8 sm:right-8 z-45 flex items-start justify-between gap-3"
         style={{ top: 'max(0.75rem, env(safe-area-inset-top, 0px))' }}
       >
         <div className="min-w-0 flex flex-col gap-1 text-[#d4dde5] drop-shadow-[0_1px_4px_rgba(0,0,0,0.95)]">
-          {settings.show_debug && !hud.prologueActive && (
+          {settings.show_debug && (
             <div className="font-mono-tabular text-[10px] sm:text-[11px] text-white/70 leading-snug whitespace-pre-line">
               {`${hud.fps} fps · worst ${hud.worstMs} ms\ndraws ${hud.drawCalls} · tris ${hud.tris}\n${hud.info}`}
             </div>
           )}
-          {!hud.prologueActive && (
-            <div className="max-w-full inline-flex items-center gap-2 border-b border-white/25 pb-1 pr-4 truncate text-[11px] sm:text-[12px] font-mono-tabular tracking-[0.08em] text-[#cfd8e0]">
-              <IconBeacon className="w-3.5 h-3.5 text-[#a9b7c4] shrink-0" />
+          {hud.objective && !overlayText && !hud.scope && !hud.letterbox && (
+            <div
+              key={hud.objective}
+              className="objective-in max-w-full inline-flex items-center gap-2 border-b border-white/20 pb-1 pr-4 text-[12px] sm:text-[13px] font-mono-tabular tracking-[0.04em] text-[#cfd8e0]"
+            >
               <span className="truncate">{hud.objective}</span>
             </div>
           )}
         </div>
 
-        <div className="pointer-events-auto flex items-center gap-1.5 sm:gap-2 shrink-0">
-          {hud.prologueActive && (
-            <button
-              type="button"
-              onClick={skipPrologue}
-              className="min-h-[36px] px-3 bg-black/55 hover:bg-white/10 border border-white/25 text-white/85 text-[11px] sm:text-[12px] font-mono-tabular tracking-wide inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
-            >
+        <div className="pointer-events-auto flex items-center gap-1.5 shrink-0">
+          {hud.skippable && (
+            <button type="button" onClick={() => engineRef.current?.skip()} className={BAR_BUTTON}>
               <IconSkip className="w-3.5 h-3.5" />
               <span>Skip</span>
             </button>
           )}
-          {diaryDays.length > 0 && !hud.prologueActive && (
-            <button
-              type="button"
-              onClick={openDiary}
-              className="min-h-[36px] px-2.5 sm:px-3 bg-black/55 hover:bg-white/10 border border-white/25 text-white/85 text-[11px] sm:text-[12px] font-mono-tabular tracking-wide inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
-              aria-label={`Diary (${diaryDays.length})`}
-            >
-              <IconJournal className="w-3.5 h-3.5" />
-              <span>{diaryDays.length}</span>
-            </button>
+          {!hud.letterbox && !hud.page && (
+            <>
+              {journalCount > 0 && (
+                <button type="button" onClick={() => setDiaryOpen(true)} className={BAR_BUTTON} aria-label="Journal">
+                  <IconJournal className="w-3.5 h-3.5" />
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => void toggleLandscapeFullscreen().then(setFull)}
+                className={BAR_BUTTON}
+                aria-label={full ? 'Exit Fullscreen' : 'Enter Fullscreen'}
+              >
+                {full ? <IconFullscreenExit className="w-3.5 h-3.5" /> : <IconFullscreenEnter className="w-3.5 h-3.5" />}
+              </button>
+            </>
           )}
-          <button
-            type="button"
-            onClick={() => void toggleLandscapeFullscreen().then(setFull)}
-            className="min-h-[36px] px-2.5 sm:px-3 bg-black/55 hover:bg-white/10 border border-white/25 text-white/85 text-[11px] sm:text-[12px] font-mono-tabular inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
-            aria-label={full ? 'Exit Fullscreen' : 'Enter Fullscreen'}
-          >
-            {full ? <IconFullscreenExit className="w-3.5 h-3.5" /> : <IconFullscreenEnter className="w-3.5 h-3.5" />}
-            <span className="hidden md:inline">{full ? 'Exit Full' : 'Fullscreen'}</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => onUpdateSettings({ ...settings, muted: !settings.muted })}
-            className="min-h-[36px] px-2.5 sm:px-3 bg-black/55 hover:bg-white/10 border border-white/25 text-white/85 text-[11px] sm:text-[12px] font-mono-tabular inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
-            aria-label={settings.muted ? 'Unmute Sound' : 'Mute Sound'}
-          >
-            {settings.muted ? <IconSoundOff className="w-3.5 h-3.5" /> : <IconSoundOn className="w-3.5 h-3.5" />}
-            <span className="hidden md:inline">{settings.muted ? 'Muted' : 'Sound'}</span>
-          </button>
-          <button
-            type="button"
-            onClick={openMenu}
-            className="min-h-[36px] px-2.5 sm:px-3 bg-black/55 hover:bg-white/10 border border-white/25 text-white/85 text-[11px] sm:text-[12px] font-mono-tabular tracking-wide inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
-          >
+          <button type="button" onClick={openMenu} className={BAR_BUTTON} aria-label="Menu">
             <IconMenu className="w-3.5 h-3.5" />
-            <span>Menu</span>
           </button>
         </div>
       </div>
 
-      {/* Responsive Touch Controls */}
+      {/* Touch controls */}
       {showTouchControls && (
         <>
           <div
-            className="pointer-events-none absolute rounded-full border border-white/35 bg-black/25 z-20 flex items-center justify-center"
+            className="pointer-events-none absolute rounded-full border border-white/25 bg-black/15 z-20"
             style={{
               width: geom.stickRadius * 2,
               height: geom.stickRadius * 2,
               left: stickRender.baseX - geom.stickRadius,
               top: stickRender.baseY - geom.stickRadius,
             }}
-          >
-            <div className="w-full h-full rounded-full border border-white/10 scale-[0.68]" />
-            <span className="absolute top-1.5 w-0.5 h-2 bg-white/30" />
-            <span className="absolute bottom-1.5 w-0.5 h-2 bg-white/30" />
-            <span className="absolute left-1.5 h-0.5 w-2 bg-white/30" />
-            <span className="absolute right-1.5 h-0.5 w-2 bg-white/30" />
-          </div>
+          />
           <div
-            className="pointer-events-none absolute rounded-full bg-white/30 border border-white/55 z-20"
+            className="pointer-events-none absolute rounded-full bg-white/25 border border-white/45 z-20"
             style={{
               width: geom.knobRadius * 2,
               height: geom.knobRadius * 2,
@@ -694,10 +581,8 @@ export const GameView: React.FC<GameViewProps> = ({
             }}
           />
           <div
-            className={`pointer-events-none absolute rounded-full border flex flex-col items-center justify-center gap-0.5 z-20 transition-all ${
-              hud.canInteract
-                ? 'border-white bg-white/20 text-white'
-                : 'border-white/30 bg-black/30 text-white/45'
+            className={`pointer-events-none absolute rounded-full border flex items-center justify-center z-20 transition-all ${
+              hud.canInteract ? 'border-white bg-white/20 text-white' : 'border-white/20 bg-black/15 text-white/35'
             }`}
             style={{
               width: geom.buttonRadius * 2,
@@ -706,203 +591,118 @@ export const GameView: React.FC<GameViewProps> = ({
               top: geom.btnY - geom.buttonRadius,
             }}
           >
-            <IconHand className="w-5 h-5" />
-            <span className="text-[11px] font-medium tracking-[0.16em]">USE</span>
+            <IconHand className="w-6 h-6" />
           </div>
         </>
       )}
 
-      {/* Clean Interaction Prompt */}
-      {hud.prompt && !hud.prologueActive && !pauseOpen && !diaryOpen && activeModal === null && (
+      {/* Prompt */}
+      {hud.prompt && !paused && !overlayText && (
         <div
-          className="pointer-events-none absolute left-1/2 -translate-x-1/2 z-20 px-3.5 py-1.5 bg-black/75 border border-white/30 text-[12px] sm:text-[14px] font-mono-tabular text-white inline-flex items-center gap-2 whitespace-nowrap"
+          className="pointer-events-none absolute left-1/2 -translate-x-1/2 z-20 px-3.5 py-1.5 bg-black/65 border border-white/25 text-[13px] sm:text-[14px] font-mono-tabular text-white inline-flex items-center gap-2 whitespace-nowrap"
           style={{ bottom: `${promptBottomPx}px` }}
         >
           {!showTouchControls && (
-            <span className="text-[11px] px-1.5 py-0.5 border border-white/35 bg-white/10 text-white/90">
-              E
-            </span>
+            <span className="text-[11px] px-1.5 py-0.5 border border-white/35 bg-white/10 text-white/90">E</span>
           )}
           <span>{hud.prompt}</span>
         </div>
       )}
 
-      {/* Subtle Desktop Control Hint when idle */}
-      {!showTouchControls && !hud.prologueActive && !hud.prompt && !hud.subtitle && !pauseOpen && !diaryOpen && activeModal === null && (
-        <div
-          className="pointer-events-none absolute left-1/2 -translate-x-1/2 z-10 text-[11px] sm:text-[12px] font-mono-tabular text-white/75 drop-shadow-[0_1px_4px_rgba(0,0,0,0.95)] tracking-wide whitespace-nowrap"
-          style={{ bottom: 'max(0.85rem, env(safe-area-inset-bottom, 0px))' }}
-        >
-          WASD Move · Mouse Look · E Use · Esc Menu
+      {/* Fade to black */}
+      <div
+        className="pointer-events-none absolute inset-0 bg-black z-30"
+        style={{ opacity: hud.fade.opacity, transition: `opacity ${hud.fade.seconds}s ease-in-out` }}
+      />
+
+      {!hud.ready && (
+        <div className="pointer-events-none absolute inset-0 z-40 flex items-end justify-center pb-10 font-old-english text-[15px] text-white/45">
+          The sea is up. One moment.
         </div>
       )}
 
-      {/* Sleep / World Reveal fade overlay */}
-      <div
-        className={`pointer-events-none absolute inset-0 bg-black z-30 ${
-          hud.fadeInstant ? '' : 'transition-opacity duration-[1200ms]'
-        }`}
-        style={{ opacity: hud.fadeOpacity }}
-      />
+      {hud.card && <DayCard card={hud.card} />}
+      {hud.page && <InkPage page={hud.page} />}
+      {hud.signal && <SignalPanel signal={hud.signal} touch={hasUsedTouch} />}
 
-      {/* Cinematic Subtitles & Sound Cues */}
-      {hud.subtitle && !hud.prologueActive && (
+      {/* Subtitles */}
+      {hud.subtitle && !paused && (
         <div
-          className="pointer-events-none absolute left-1/2 -translate-x-1/2 w-[92%] max-w-[740px] z-40 text-center"
-          style={{ bottom: 'max(1.4rem, calc(env(safe-area-inset-bottom, 0px) + 1rem))' }}
+          className="pointer-events-none absolute left-1/2 -translate-x-1/2 w-[92%] max-w-[700px] z-40 text-center"
+          style={{ bottom: 'max(1.1rem, calc(env(safe-area-inset-bottom, 0px) + 0.8rem))' }}
         >
-          <div className="inline-block bg-[#08090a]/82 border border-white/15 px-4 sm:px-5 py-2.5 text-white shadow-lg">
-            {hud.subtitle.speaker && (
-              <div className="text-[10px] sm:text-[11px] tracking-[0.16em] uppercase text-white/60 mb-1">
-                {hud.subtitle.speaker}
-              </div>
-            )}
+          {hud.subtitle.kind === 'voice' ? (
+            <div className="inline-block px-4 py-1.5 bg-black/55 text-[16px] sm:text-[19px] leading-snug text-[#f2f5f7]">
+              <span className="text-white/50 mr-2">{hud.subtitle.speaker}</span>
+              {hud.subtitle.text}
+            </div>
+          ) : (
             <div
-              className={`text-[15px] sm:text-[18px] leading-relaxed ${
-                hud.subtitle.isAmbient ? 'italic text-white/75 text-[13px] sm:text-[15px]' : 'text-[#f4f4f2]'
+              key={hud.subtitle.text}
+              className={`thought-in inline-block px-3 leading-snug drop-shadow-[0_1px_5px_rgba(0,0,0,1)] ${
+                hud.subtitle.kind === 'thought'
+                  ? 'font-old-english italic text-[19px] sm:text-[22px] text-[#dfe7ec]'
+                  : 'text-[14px] sm:text-[15px] text-white/65'
               }`}
             >
               {hud.subtitle.text}
             </div>
-          </div>
+          )}
         </div>
       )}
 
-      {/* Diary notification */}
-      {hud.diaryNotice && !diaryOpen && activeModal === null && !pauseOpen && !hud.prologueActive && (
-        <button
-          type="button"
-          onClick={openDiary}
-          className="absolute left-1/2 -translate-x-1/2 z-40 px-4 sm:px-5 py-2 bg-[#090a0b]/90 hover:bg-black border border-white/40 text-white text-[13px] sm:text-[14px] tracking-wide inline-flex items-center gap-2 whitespace-nowrap cursor-pointer"
-          style={{ bottom: 'max(3.5rem, calc(env(safe-area-inset-bottom, 0px) + 3rem))' }}
-        >
-          <IconJournal className="w-4 h-4" />
-          <span>New diary entry written — press to read</span>
-        </button>
+      {diaryOpen && (
+        <JournalModal diary={hud.diary} papers={hud.papers} onClose={() => setDiaryOpen(false)} />
       )}
 
-      {/* All Interactive Watch Stations & Standing Orders */}
-      <TaskModals
-        modal={activeModal}
-        day={hud.day}
-        weather={hud.weather}
-        barometerChecked={hud.barometerChecked}
-        onBarometerChecked={() => engineRef.current?.markBarometerChecked()}
-        onCompleteTask={(taskId, customDiaryEntry) => engineRef.current?.completeTask(taskId, customDiaryEntry)}
-        onClose={() => setActiveModal(null)}
-      />
-
-      {/* Multi-entry Diary Modal */}
-      {diaryOpen && activeDiaryDay !== undefined && (
+      {/* Pause */}
+      {pauseOpen && !settingsOpen && !diaryOpen && (
         <div
-          className="fixed inset-0 bg-black/75 flex items-center justify-center z-50 p-3 sm:p-4"
-          onClick={() => setDiaryOpen(false)}
-        >
-          <div
-            className="w-full max-w-[560px] max-h-[92%] overflow-y-auto bg-[#121213] border border-white/25 p-5 sm:p-7 flex flex-col gap-5"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-center justify-between border-b border-white/10 pb-3">
-              <div className="flex items-center gap-2.5">
-                <IconJournal className="w-5 h-5 text-white/75" />
-                <h2 className="font-display text-[24px] sm:text-[26px] leading-none">Keeper&apos;s Journal</h2>
-              </div>
-              {diaryDays.length > 1 && (
-                <div className="flex items-center gap-1">
-                  {diaryDays.map((d) => (
-                    <button
-                      key={d}
-                      type="button"
-                      onClick={() => setSelectedDiaryDay(d)}
-                      className={`min-h-[34px] px-2.5 text-[12px] font-mono-tabular border cursor-pointer ${
-                        d === activeDiaryDay
-                          ? 'bg-white text-black border-white font-medium'
-                          : 'bg-white/5 text-white/70 border-white/15 hover:text-white'
-                      }`}
-                    >
-                      D{d}
-                    </button>
-                  ))}
-                </div>
-              )}
-            </div>
-
-            <div className="font-display text-[18px] sm:text-[21px] leading-relaxed text-white/90">
-              {hud.diaryEntries[activeDiaryDay]}
-            </div>
-
-            <button
-              type="button"
-              onClick={() => setDiaryOpen(false)}
-              className="self-end min-h-[42px] px-5 bg-white/10 hover:bg-white/20 border border-white/25 text-[14px] inline-flex items-center gap-2 cursor-pointer"
-            >
-              <IconClose className="w-3.5 h-3.5" />
-              <span>Close</span>
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* In-Game Pause Menu */}
-      {pauseOpen && !settingsOpen && (
-        <div
-          className="fixed inset-0 bg-black/75 flex items-center justify-center z-50 p-3 sm:p-4"
+          className="fixed inset-0 bg-black/80 flex items-center justify-center z-50 p-3"
           onClick={() => setPauseOpen(false)}
         >
           <div
-            className="w-full max-w-[340px] max-h-[92%] overflow-y-auto bg-[#0c0e12] border border-white/25 p-5 sm:p-6 flex flex-col gap-2.5 text-[#d8e0e7]"
+            className="w-full max-w-[620px] max-h-full overflow-y-auto touch-pan-y grid grid-cols-1 sm:grid-cols-[1.1fr_1fr] gap-x-8 gap-y-4 p-4 sm:p-6 text-[#d8e0e7]"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="border-b border-white/15 pb-3 mb-1">
-              <div className="font-mono-tabular text-[11px] tracking-[0.16em] uppercase text-white/55">Day {hud.day}</div>
-              <h2 className="font-old-english text-[26px] sm:text-[28px] leading-tight text-white">Watch Paused</h2>
+            <div>
+              <h2 className="font-old-english text-[30px] leading-none text-white">Day {hud.day}</h2>
+              {hud.remaining.length > 0 && (
+                <ul className="mt-3 flex flex-col gap-1 font-old-english text-[16px] sm:text-[17px] text-white/70">
+                  {hud.remaining.map((t) => (
+                    <li key={t}>{t}</li>
+                  ))}
+                </ul>
+              )}
             </div>
-
-            <button
-              type="button"
-              onClick={() => setPauseOpen(false)}
-              className="min-h-[42px] px-4 border border-white/45 bg-white/10 hover:bg-white/15 text-white font-mono-tabular text-[13px] inline-flex items-center justify-center gap-2 cursor-pointer"
-            >
-              <IconPlay className="w-3.5 h-3.5" />
-              <span>Resume Watch</span>
-            </button>
-            <button
-              type="button"
-              onClick={openOrdersFromMenu}
-              className="min-h-[42px] px-4 bg-black/45 hover:bg-white/10 border border-white/20 text-white/90 font-mono-tabular text-[13px] inline-flex items-center justify-center gap-2 cursor-pointer"
-            >
-              <IconDocument className="w-3.5 h-3.5" />
-              <span>Standing Orders</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setSettingsOpen(true)}
-              className="min-h-[42px] px-4 bg-black/45 hover:bg-white/10 border border-white/20 text-white/90 font-mono-tabular text-[13px] inline-flex items-center justify-center gap-2 cursor-pointer"
-            >
-              <IconSettings className="w-3.5 h-3.5" />
-              <span>Settings</span>
-            </button>
-            {diaryDays.length > 0 && (
+            <div className="flex flex-col gap-2">
+              <button type="button" onClick={() => setPauseOpen(false)} className={`${MENU_BUTTON} border-white/45 bg-white/10 text-white`}>
+                <IconPlay className="w-3.5 h-3.5" />
+                <span>Resume</span>
+              </button>
+              {journalCount > 0 && (
+                <button type="button" onClick={() => setDiaryOpen(true)} className={MENU_BUTTON}>
+                  <IconJournal className="w-3.5 h-3.5" />
+                  <span>Journal</span>
+                </button>
+              )}
+              <button type="button" onClick={() => setSettingsOpen(true)} className={MENU_BUTTON}>
+                <IconSettings className="w-3.5 h-3.5" />
+                <span>Settings</span>
+              </button>
               <button
                 type="button"
-                onClick={() => {
-                  setPauseOpen(false);
-                  openDiary();
-                }}
-                className="min-h-[42px] px-4 bg-black/45 hover:bg-white/10 border border-white/20 text-white/90 font-mono-tabular text-[13px] inline-flex items-center justify-center gap-2 cursor-pointer"
+                onClick={() => onUpdateSettings({ ...settings, muted: !settings.muted })}
+                className={MENU_BUTTON}
               >
-                <IconJournal className="w-3.5 h-3.5" />
-                <span>Read Diary ({diaryDays.length})</span>
+                {settings.muted ? <IconSoundOff className="w-3.5 h-3.5" /> : <IconSoundOn className="w-3.5 h-3.5" />}
+                <span>{settings.muted ? 'Sound is off' : 'Sound is on'}</span>
               </button>
-            )}
-            <button
-              type="button"
-              onClick={onExitToMenu}
-              className="min-h-[42px] px-4 bg-black/45 hover:bg-white/10 border border-white/15 text-white/65 hover:text-white font-mono-tabular text-[13px] inline-flex items-center justify-center gap-2 cursor-pointer"
-            >
-              <IconExitDoor className="w-3.5 h-3.5" />
-              <span>Return to Title</span>
-            </button>
+              <button type="button" onClick={onExitToMenu} className={MENU_BUTTON}>
+                <IconExitDoor className="w-3.5 h-3.5" />
+                <span>Leave the island</span>
+              </button>
+            </div>
           </div>
         </div>
       )}

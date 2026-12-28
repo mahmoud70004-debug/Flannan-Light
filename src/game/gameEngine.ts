@@ -1,56 +1,50 @@
 import * as THREE from 'three';
-import { ATMOSPHERE_NAMES, ATMOSPHERE_PRESETS, type TimePresetName } from './atmosphere';
-import { AudioEngine, WeatherSoundController } from './audio';
-import { GullSpawner } from './gulls';
 import {
-  createInteractiveTask,
-  createPassiveInspectable,
-  getDailyWeatherSpec,
-  type DailyWeatherSpec,
-  type InteractiveModalKind,
-  type PassiveInteractableHandle,
-  type SubtitleCue,
-  type TaskItem,
-} from './interactables';
+  ATMOSPHERE_NAMES,
+  ATMOSPHERE_PRESETS,
+  cloneAtmosphere,
+  mixAtmosphere,
+  type AtmospherePreset,
+  type TimePresetName,
+} from './atmosphere';
+import { AudioEngine, WeatherSoundController } from './audio';
+import { StFlannanChapel } from './chapel';
+import { GullSpawner } from './gulls';
+import type { SubtitleCue } from './interactables';
 import { Island, SEA_Y } from './island';
 import { Lighthouse } from './lighthouse';
 import { MeshBuilder } from './meshBuilder';
 import { paletteName } from './palettes';
-import { CollisionWorld } from './physics';
+import { CollisionWorld, type HoldStep, type InteractableTarget } from './physics';
 import { PlayerController } from './player';
 import { detectSoftwareGl, PostProcessPipeline } from './postProcess';
 import type { GameSettings } from './settings';
-import { WindController } from './windPhysics';
 import { StormDebris } from './stormDebris';
+import { Director } from './story/director';
+import { LAST_DAY } from './story/script';
+import type { CardView, PageView, SavedProgress, SignalView, Stage } from './story/stage';
 import { InclineTramway } from './tramway';
-import { StFlannanChapel } from './chapel';
+import { WindController } from './windPhysics';
 
-export const DIARY_ENTRIES_BY_DAY: Record<number, string> = {
-  1: 'Day 1 · The boat left before dusk. Read the Standing Orders, checked the barometer (1004 mb), and lit the tower lamp.',
-  2: 'Day 2 · Barometer 996 mb. Found the oil-store door standing open with damp prints on the flagstones, though the cellar below was untouched.',
-  3: 'Day 3 · Barometer 988 mb. No sail appeared on the horizon. Faint peat smoke drifted through the gallery at dusk.',
-  4: 'Day 4 · Barometer 976 mb. Sea frost jammed the clockwork near midnight; cleared the gears by lantern light while a rope knocked against the jetty.',
-  5: 'Day 5 · Barometer 971 mb. Fresh ink appeared beneath the Standing Orders. The wick is trimmed and the light burns on.',
-};
+const PROGRESS_KEY = 'flannan_light_progress_v2';
 
-const PROGRESS_KEY = 'flannan_light_progress_v1';
-
-export interface SavedProgress {
-  day: number;
-  diaryEntries: Record<number, string>;
-}
+const FRESH: SavedProgress = { day: 1, done: [], night: false, diary: [], papers: [], finished: false };
 
 export function loadWatchProgress(): SavedProgress {
   try {
-    const raw = localStorage.getItem(PROGRESS_KEY);
-    if (!raw) return { day: 1, diaryEntries: {} };
-    const parsed = JSON.parse(raw) as Partial<SavedProgress>;
+    const p = JSON.parse(localStorage.getItem(PROGRESS_KEY) ?? 'null') as Partial<SavedProgress> | null;
+    if (!p) return { ...FRESH };
+    const list = <T,>(v: unknown): T[] => (Array.isArray(v) ? (v as T[]) : []);
     return {
-      day: Math.max(1, Math.round(Number(parsed.day ?? 1))),
-      diaryEntries: parsed.diaryEntries && typeof parsed.diaryEntries === 'object' ? parsed.diaryEntries : {},
+      day: Math.min(LAST_DAY, Math.max(1, Math.round(Number(p.day ?? 1)) || 1)),
+      done: list(p.done),
+      night: Boolean(p.night),
+      diary: list(p.diary),
+      papers: list(p.papers),
+      finished: Boolean(p.finished),
     };
   } catch {
-    return { day: 1, diaryEntries: {} };
+    return { ...FRESH };
   }
 }
 
@@ -58,7 +52,7 @@ export function saveWatchProgress(p: SavedProgress): void {
   try {
     localStorage.setItem(PROGRESS_KEY, JSON.stringify(p));
   } catch {
-    // ignore storage failures
+    // storage may be full or blocked; the game goes on
   }
 }
 
@@ -70,75 +64,104 @@ export function clearWatchProgress(): void {
   }
 }
 
-export interface HudModalEvent {
-  seq: number;
-  kind: InteractiveModalKind;
-  taskId: string | null;
+/** Starts the given morning fresh, with everything he would have written by then. */
+export function progressForDay(day: number, night = false): SavedProgress {
+  const past = Array.from({ length: Math.max(0, day - 1) }, (_, i) => i + 1);
+  return { ...FRESH, day, night, diary: night ? [...past, day] : past };
 }
 
 export interface HudSnapshot {
+  ready: boolean;
   fps: number;
   worstMs: number;
   drawCalls: number;
   tris: number;
   info: string;
+  day: number;
   objective: string;
+  remaining: string[];
   prompt: string;
   canInteract: boolean;
+  /** 0..1 while work is being held, otherwise null. */
+  hold: number | null;
+  holdCycle: number;
+  holdCycles: number;
   subtitle: SubtitleCue | null;
-  fadeOpacity: number;
-  fadeInstant: boolean;
-  prologueActive: boolean;
-  modalEvent: HudModalEvent | null;
-  weather: DailyWeatherSpec;
-  barometerChecked: boolean;
-  sleeping: boolean;
-  day: number;
-  diaryNotice: boolean;
-  diaryEntries: Record<number, string>;
+  fade: { opacity: number; seconds: number };
+  card: CardView | null;
+  page: PageView | null;
+  signal: SignalView | null;
+  scope: boolean;
+  letterbox: boolean;
+  skippable: boolean;
+  playing: boolean;
+  diary: number[];
+  papers: string[];
+  exit: boolean;
 }
 
-export class FlannanGameEngine {
+const _local = new THREE.Vector3();
+
+export class FlannanGameEngine implements Stage {
   private container: HTMLElement;
   private renderer: THREE.WebGLRenderer;
-  private scene = new THREE.Scene();
+  public scene = new THREE.Scene();
   private post: PostProcessPipeline;
   private isSoftwareGl: boolean;
-  private collision = new CollisionWorld();
-  private island: Island;
-  private lighthouse!: Lighthouse;
-  private player!: PlayerController;
-  private weather = new WeatherSoundController();
+  public collision = new CollisionWorld();
+  public island: Island;
+  public lighthouse!: Lighthouse;
+  public player!: PlayerController;
+  public weather = new WeatherSoundController();
   private gulls!: GullSpawner;
   private wind = new WindController();
   private stormDebris!: StormDebris;
   private tramway!: InclineTramway;
-  private chapel!: StFlannanChapel;
+  public chapel!: StFlannanChapel;
 
   private sun = new THREE.DirectionalLight(0xffffff, 2.8);
   private hemi = new THREE.HemisphereLight(0xd8dce0, 0x36383c, 1.25);
   private ambient = new THREE.AmbientLight(0xd8dce0, 0.55);
-  private timePreset: TimePresetName = 'day';
-  private baseVignette = 0.18;
+  private moodName: TimePresetName = 'day';
+  private air: AtmospherePreset = cloneAtmosphere(ATMOSPHERE_PRESETS.day);
+  private airFrom: AtmospherePreset = cloneAtmosphere(ATMOSPHERE_PRESETS.day);
+  private airT = 1;
+  private airSeconds = 1;
+  private fogDay = 1;
+  private rainDay = 0.3;
+  private stormDay = 0.45;
   private indoors = false;
-  private underground = false;
   private undergroundBlend = 0;
 
-  private day = 1;
-  private phase: 'prologue' | 'morning' | 'sleep' = 'prologue';
-  private prologueActive = false;
-  private modalSeq = 0;
-  private lastModalEvent: HudModalEvent | null = null;
-  private barometerChecked = false;
-  private customDiaryEntryForDay: string | null = null;
-  private passiveHandles: PassiveInteractableHandle[] = [];
-  private tasks: TaskItem[] = [];
-  private diaryEntries: Record<number, string> = {};
-  private diaryNoticeTimer = 0;
+  // --- what the story controls (see Stage) ---
+  public controls: Stage['controls'] = 'none';
+  public lantern: Stage['lantern'] = 'auto';
+  public fogScale = 1;
+  public dread = 0;
+  public eyelids = 0;
+  public letterbox = false;
+  public scope = false;
+  public objective = '';
+  public card: CardView | null = null;
+  public page: PageView | null = null;
+  public signal: SignalView | null = null;
+  public capture: Stage['capture'] = null;
+  public skippable: (() => void) | null = null;
+
+  private director!: Director;
+  private progress: SavedProgress;
+  private exitFlag = false;
+  private paused = false;
+  private indoorBlend = 0;
+  private carried: THREE.Object3D | null = null;
+
+  private holding: { target: InteractableTarget; step: HoldStep } | null = null;
+  /** Work already put into a step survives letting go of the button. */
+  private holdProgress = new WeakMap<HoldStep, { p: number; cycle: number }>();
+  private mustRelease = false;
 
   private safeSpot = new THREE.Vector3();
-  private stepTimer = 0;
-  private elapsed = 0;
+  public elapsed = 0;
   private lastTime = performance.now();
   private fpsAvg = 60;
   private worstMs = 16;
@@ -146,12 +169,12 @@ export class FlannanGameEngine {
   private renderHeightLabel = 240;
 
   public moveInput = new THREE.Vector2(0, 0);
+  private readonly still = new THREE.Vector2(0, 0);
   private settings: GameSettings;
   private onHudUpdate: (snap: HudSnapshot) => void;
-  private subtitle: SubtitleCue | null = null;
-  private sfxCaptionTimer: number | null = null;
-  private fadeOpacity = 1;
-  private fadeInstant = true;
+  private cue: SubtitleCue | null = null;
+  private subtitleLeft = 0;
+  private fadeState = { opacity: 1, seconds: 0 };
 
   private frameId = 0;
   private disposed = false;
@@ -167,26 +190,18 @@ export class FlannanGameEngine {
     settings: GameSettings,
     continueWatch: boolean,
     onHudUpdate: (snap: HudSnapshot) => void,
+    startAt: SavedProgress | null = null,
   ) {
     this.container = container;
     this.settings = settings;
     this.onHudUpdate = onHudUpdate;
     this.isSoftwareGl = detectSoftwareGl();
 
-    if (continueWatch) {
-      const saved = loadWatchProgress();
-      this.day = saved.day;
-      this.diaryEntries = { ...saved.diaryEntries };
-    } else {
-      clearWatchProgress();
-      this.day = 1;
-      this.diaryEntries = {};
-    }
-
-    const startPrologue =
-      this.day === 1 && this.getUrlParam('spawn') === '' && this.getUrlParam('autostart') !== '1';
-    this.prologueActive = startPrologue;
-    this.phase = startPrologue ? 'prologue' : 'morning';
+    const jump = Math.round(Number(this.getUrlParam('day')));
+    if (startAt) this.progress = startAt;
+    else if (jump >= 1) this.progress = progressForDay(Math.min(jump, LAST_DAY), this.getUrlParam('night') === '1');
+    else if (continueWatch) this.progress = loadWatchProgress();
+    else this.progress = { ...FRESH };
 
     AudioEngine.muted = settings.muted;
 
@@ -229,19 +244,76 @@ export class FlannanGameEngine {
     return new URLSearchParams(window.location.search).get(name) || '';
   }
 
-  private showAmbientCue(text: string, ms = 2400): void {
-    if (!this.settings.subtitles) return;
-    if (this.subtitle && !this.subtitle.isAmbient) return;
-    if (this.sfxCaptionTimer !== null) window.clearTimeout(this.sfxCaptionTimer);
-    this.subtitle = { text, isAmbient: true };
-    this.emitHud();
-    this.sfxCaptionTimer = window.setTimeout(() => {
-      if (this.subtitle?.isAmbient) {
-        this.subtitle = null;
-        this.emitHud();
-      }
-    }, ms);
+  // ------------------------------------------------------------ Stage methods
+
+  public subtitle(cue: SubtitleCue | null, seconds = 3): void {
+    this.cue = cue;
+    this.subtitleLeft = cue ? seconds : 0;
   }
+
+  public setMood(name: TimePresetName, seconds: number): void {
+    this.moodName = name;
+    this.airFrom = cloneAtmosphere(this.air);
+    this.airSeconds = Math.max(seconds, 0.001);
+    this.airT = 0;
+    if (seconds <= 0) this.updateAir(1);
+  }
+
+  public setWeather(fog: number, rain: number, storm: number): void {
+    this.fogDay = fog;
+    this.rainDay = rain;
+    this.stormDay = storm;
+    this.weather.rain = rain;
+    this.weather.storm = storm;
+    this.wind.setBase(6 + storm * 17);
+  }
+
+  public fade(to: number, seconds: number): void {
+    this.fadeState = { opacity: to, seconds };
+  }
+
+  public teleport(pos: THREE.Vector3, yaw: number, pitch = 0): void {
+    this.player.position.copy(pos);
+    this.player.velocity.set(0, 0, 0);
+    this.player.yaw = yaw;
+    this.player.setPitch(pitch);
+    this.safeSpot.copy(pos);
+  }
+
+  public setCarried(obj: THREE.Object3D | null): void {
+    if (this.carried) this.carried.removeFromParent();
+    this.carried = obj;
+    if (!obj) return;
+    this.player.camera.add(obj);
+    obj.position.set(-0.06, -0.66, -0.78);
+    obj.rotation.set(0.12, 0.1, 0);
+  }
+
+  public save(p: SavedProgress): void {
+    this.progress = p;
+    if (this.getUrlParam('spawn') === '') saveWatchProgress(p);
+  }
+
+  public exitToTitle(): void {
+    this.exitFlag = true;
+  }
+
+  /** Stops game time, story and sound together. */
+  public setPaused(p: boolean): void {
+    if (p === this.paused) return;
+    this.paused = p;
+    if (p) {
+      this.moveInput.set(0, 0);
+      this.interactReleased();
+      AudioEngine.suspend();
+    } else AudioEngine.resume();
+  }
+
+  public skip(): void {
+    this.skippable?.();
+  }
+
+  // -------------------------------------------------------------------- world
 
   private async initWorld(): Promise<void> {
     AudioEngine.unlock();
@@ -254,12 +326,26 @@ export class FlannanGameEngine {
       'step_gravel3',
       'step_wood1',
       'step_wood2',
+      'step_stone1',
+      'step_stone2',
+      'step_stone3',
+      'step_bare1',
+      'step_bare2',
+      'step_bare3',
+      'door_open',
+      'door_close',
       'rag',
       'oil',
+      'glass1',
+      'glass2',
+      'ratchet',
       'wind_clack',
       'log',
+      'pen',
       'bed',
       'horn',
+      'lamp_light',
+      'dread',
       'gull1',
       'gull2',
       'gull3',
@@ -300,16 +386,10 @@ export class FlannanGameEngine {
     this.tramway = new InclineTramway(this.collision, walkPts);
     this.scene.add(this.tramway.group);
 
-    this.chapel = new StFlannanChapel(this.collision, new THREE.Vector3(22.0, 10.5, -26.0));
+    this.chapel = new StFlannanChapel(this.collision, this.chapelSite());
     this.scene.add(this.chapel.group);
 
-    const timeArg = this.getUrlParam('time') as TimePresetName;
-    if (ATMOSPHERE_NAMES.includes(timeArg)) {
-      this.timePreset = timeArg;
-    } else {
-      this.timePreset = this.dayPresetFor(this.day);
-    }
-    this.applyAtmosphere(this.timePreset);
+    this.updateAir(1);
 
     const w = this.container.clientWidth || window.innerWidth;
     const h = this.container.clientHeight || window.innerHeight;
@@ -319,109 +399,91 @@ export class FlannanGameEngine {
     this.player.position.copy(spawn);
     this.player.yaw = this.island.spawnYaw();
     this.safeSpot.copy(spawn);
-    this.applyDebugSpawn();
-
     this.gulls = new GullSpawner(this.scene, lhPos, 46.0);
 
-    this.weather.rain = ATMOSPHERE_PRESETS[this.timePreset].rain;
+    this.player.onStep = () => {
+      this.footstep();
+      this.director?.footfall();
+    };
     void this.weather.start();
+    this.director = new Director(this);
 
-    this.setupDayState();
     this.applySettings(this.settings);
     this.handleResize();
 
-    this.ready = true;
-    if (this.prologueActive) {
-      this.player.physicsEnabled = false;
-      this.fadeInstant = true;
-      this.fadeOpacity = 1;
+    const debug = this.getUrlParam('spawn') !== '';
+    if (debug) {
+      this.applyDebugSpawn();
+      const time = this.getUrlParam('time') as TimePresetName;
+      this.setMood(ATMOSPHERE_NAMES.includes(time) ? time : 'day', 0);
+      this.setWeather(1, 0.3, 0.45);
+      this.lighthouse.setLamp(this.moodName !== 'day');
+      this.lighthouse.setClockworkSpinning(this.moodName !== 'day');
+      this.controls = 'free';
+      this.fade(0, 0);
     } else {
-      this.phase = 'morning';
-      if (this.day > 1 && this.getUrlParam('spawn') === '') {
-        const bedWake = new THREE.Vector3(0.2, 0.1, -3.5).applyMatrix4(this.lighthouse.group.matrixWorld);
-        this.player.position.copy(bedWake);
-        this.player.yaw = this.island.towerYaw();
-        this.safeSpot.copy(bedWake);
-      }
-      this.fadeInstant = true;
-      this.fadeOpacity = 0;
+      const p = this.progress;
+      const fresh = p.day === 1 && p.done.length === 0 && this.getUrlParam('autostart') !== '1' && !this.getUrlParam('day');
+      this.director.begin(p, fresh);
     }
 
+    // Every light, figure and paper is in the scene by now: compile once, behind the black.
     this.renderer.compile(this.scene, this.player.camera);
-    this.emitHud();
+    this.ready = true;
+    this.emitHud(null);
     this.lastTime = performance.now();
     this.tick();
   }
 
-  public finishPrologue(): void {
-    if (!this.prologueActive) return;
-    AudioEngine.unlock();
-    this.prologueActive = false;
-    this.phase = 'morning';
-    if (this.player) {
-      this.player.physicsEnabled = true;
-      this.player.velocity.set(0, 0, 0);
+  /** The flattest walkable ground near where the chapel belongs, so it stands on the island. */
+  private chapelSite(): THREE.Vector3 {
+    let best = new THREE.Vector3(26, this.island.surfaceY(26, -16) ?? 8, -16);
+    let bestScore = Infinity;
+    for (let x = 14; x <= 32; x += 2) {
+      for (let z = -26; z <= 2; z += 2) {
+        let lo = Infinity;
+        let hi = -Infinity;
+        for (const [dx, dz] of [[-2.2, -1.7], [2.2, -1.7], [-2.2, 1.7], [2.2, 1.7], [0, 0], [-4, 0.6]]) {
+          const y = this.island.surfaceY(x + dx, z + dz) ?? -20;
+          lo = Math.min(lo, y);
+          hi = Math.max(hi, y);
+        }
+        const score = hi - lo + Math.hypot(x - 28, z + 12) * 0.02;
+        if (lo > 3 && score < bestScore) {
+          bestScore = score;
+          best = new THREE.Vector3(x, lo + (hi - lo) * 0.35, z);
+        }
+      }
     }
-    this.fadeInstant = false;
-    this.fadeOpacity = 0;
-    this.showAmbientCue('[Heavy waves break against the jetty below]', 3000);
-    this.emitHud();
+    return best;
   }
 
-  public markBarometerChecked(): void {
-    this.barometerChecked = true;
-    this.emitHud();
-  }
-
-  public completeTask(taskId: string, customDiaryEntry?: string): void {
-    if (customDiaryEntry) {
-      this.customDiaryEntryForDay = customDiaryEntry;
-    }
-    const target = this.tasks.find((t) => t.id === taskId);
-    if (target) {
-      target.markCompleted();
-    }
-    this.emitHud();
-  }
-
-  private openTaskModal(kind: InteractiveModalKind, taskId: string | null): void {
-    this.modalSeq += 1;
-    this.lastModalEvent = { seq: this.modalSeq, kind, taskId };
-    this.emitHud();
-  }
-
-  private dayPresetFor(day: number): TimePresetName {
-    if (day === 3) return 'dusk';
-    if (day === 4) return 'night';
-    if (day >= 5) return day % 2 === 1 ? 'dusk' : 'night';
-    return 'day';
-  }
-
-  private applyAtmosphere(name: TimePresetName): void {
-    const p = ATMOSPHERE_PRESETS[name];
-    const srgbFog = new THREE.Color().setRGB(p.fog.r, p.fog.g, p.fog.b, THREE.SRGBColorSpace);
-    const srgbHorizon = new THREE.Color().setRGB(p.sky_horizon.r, p.sky_horizon.g, p.sky_horizon.b, THREE.SRGBColorSpace);
-    this.scene.background = srgbHorizon;
-    this.scene.fog = new THREE.FogExp2(srgbFog.getHex(), p.fog_density);
+  /** Moves the air toward the current mood and writes it to everything that has a colour. */
+  private updateAir(delta: number): void {
+    if (this.airT >= 1 && delta < 1) return;
+    this.airT = Math.min(1, this.airT + delta / this.airSeconds);
+    const k = this.airT * this.airT * (3 - 2 * this.airT);
+    const p = mixAtmosphere(this.airFrom, ATMOSPHERE_PRESETS[this.moodName], k, this.air);
+    const srgb = (c: THREE.Color) => new THREE.Color().setRGB(c.r, c.g, c.b, THREE.SRGBColorSpace);
+    if (this.scene.background instanceof THREE.Color) this.scene.background.copy(srgb(p.sky_horizon));
+    else this.scene.background = srgb(p.sky_horizon);
+    if (!this.scene.fog) this.scene.fog = new THREE.FogExp2(0, p.fog_density);
+    (this.scene.fog as THREE.FogExp2).color.copy(srgb(p.fog));
     this.hemi.color.copy(p.sky_horizon);
     this.hemi.groundColor.copy(p.ambient).multiplyScalar(0.45);
-    this.hemi.intensity = p.night ? 0.22 : name === 'dusk' ? 0.42 : 0.54;
     this.ambient.color.copy(p.ambient);
-    this.ambient.intensity = p.night ? 0.09 : name === 'dusk' ? 0.14 : 0.17;
 
     const lh = this.island.lighthousePosition();
     this.sun.position.copy(lh).addScaledVector(p.light_dir, 65);
     this.sun.target.position.copy(lh);
     this.sun.target.updateMatrixWorld();
-    this.sun.intensity = p.light_energy * (p.night ? 1.45 : 2.15);
 
     this.island.setSky(p);
     this.island.setSea(p.sea_base, p.sea_glint);
-    this.lighthouse.setBeam(p.beam);
-    this.lighthouse.setPorch(p.porch);
-    this.lighthouse.setWindowAtmosphere(name, p.sky_horizon);
-    this.wind.setAtmospherePreset(name);
-    this.baseVignette = p.vignette;
+    this.lighthouse.setDarkness(p.darkness);
+    this.lighthouse.setPorch(p.darkness > 0.3);
+    this.lighthouse.setWindowAtmosphere(p.windows, p.sky_horizon);
+    this.post.uniforms.vignette.value = p.vignette;
   }
 
   private applyDebugSpawn(): void {
@@ -492,220 +554,6 @@ export class FlannanGameEngine {
     this.safeSpot.copy(this.player.position);
   }
 
-  private setupDayState(): void {
-    const spec = getDailyWeatherSpec(this.day);
-    this.barometerChecked = false;
-    this.customDiaryEntryForDay = null;
-    this.lighthouse.toggleTableLantern(false);
-    this.lighthouse.setBarometerPressure(spec.pressureMb);
-    this.lighthouse.setAnomalyDay(this.day);
-    if (this.day === 2) {
-      this.lighthouse.stairDoor.setOpen(true, false);
-      this.lighthouse.markWindowShadowsDirty(2);
-      this.showAmbientCue('[The oil-store door stands ajar...]', 3200);
-    } else if (this.day >= 5) {
-      void AudioEngine.play('horn', -14);
-      this.showAmbientCue('[A distant foghorn echoes across the Sound]', 3400);
-    }
-    this.buildTasks();
-  }
-
-  private buildTasks(): void {
-    for (const h of this.passiveHandles) h.dispose();
-    this.passiveHandles = [];
-    for (const t of this.tasks) t.dispose();
-    this.tasks = [];
-
-    const onTaskDone = (doneTask: TaskItem) => {
-      const idx = this.tasks.indexOf(doneTask);
-      if (idx !== -1) this.tasks.splice(idx, 1);
-      if (this.tasks.length === 0 && this.phase === 'morning') {
-        this.beginSleep();
-      }
-      this.emitHud();
-    };
-
-    const sheetLocal = new THREE.Vector3(-0.14, 0.85, 0.02)
-      .applyAxisAngle(new THREE.Vector3(0, 1, 0), Lighthouse.ORDERS_DESK_YAW)
-      .add(Lighthouse.ORDERS_DESK_POS);
-
-    if (this.day === 1) {
-      this.tasks.push(
-        createInteractiveTask({
-          id: 'work_orders_doc',
-          title: 'Read the Standing Orders',
-          prompt: 'Read Standing Orders',
-          modalKind: 'orders',
-          position: sheetLocal,
-          boxSize: new THREE.Vector3(0.62, 0.72, 0.62),
-          parent: this.lighthouse.group,
-          collision: this.collision,
-          keepInspectableAfterDone: true,
-          inspectPrompt: 'Read Standing Orders',
-          onOpenModal: (kind, taskId) => {
-            void AudioEngine.play('log', -8);
-            this.openTaskModal(kind, taskId);
-          },
-          onComplete: onTaskDone,
-        }),
-      );
-    } else {
-      this.passiveHandles.push(
-        createPassiveInspectable({
-          id: 'inspect_work_orders',
-          prompt: 'Read Standing Orders',
-          position: sheetLocal,
-          boxSize: new THREE.Vector3(0.62, 0.72, 0.62),
-          parent: this.lighthouse.group,
-          collision: this.collision,
-          sfx: 'log',
-          onInteract: () => this.openTaskModal('orders', null),
-        }),
-      );
-    }
-
-    // Wall Aneroid Barometer near entrance
-    this.tasks.push(
-      createInteractiveTask({
-        id: 'task_barometer',
-        title: 'Check the wall barometer',
-        prompt: 'Read wall barometer',
-        modalKind: 'barometer',
-        position: Lighthouse.BAROMETER_POS,
-        boxSize: new THREE.Vector3(0.65, 0.75, 0.65),
-        parent: this.lighthouse.group,
-        collision: this.collision,
-        keepInspectableAfterDone: true,
-        inspectPrompt: 'Read wall barometer',
-        onOpenModal: (kind, taskId) => {
-          void AudioEngine.play('wind_clack', -12);
-          this.openTaskModal(kind, taskId);
-        },
-        onComplete: onTaskDone,
-      }),
-    );
-
-    if (this.day === 2) {
-      this.tasks.push(
-        createInteractiveTask({
-          id: 'task_store_check',
-          title: 'Inspect the underground store',
-          prompt: 'Inspect oil store ledger',
-          modalKind: 'store',
-          position: new THREE.Vector3(2.4, Lighthouse.STORE_FLOOR_Y + 1.0, Lighthouse.STORE_FRONT_Z - 2.4),
-          boxSize: new THREE.Vector3(1.25, 2.2, 1.25),
-          parent: this.lighthouse.group,
-          collision: this.collision,
-          onOpenModal: (kind, taskId) => {
-            void AudioEngine.play('log', -8);
-            this.openTaskModal(kind, taskId);
-          },
-          onComplete: onTaskDone,
-        }),
-      );
-    }
-
-    this.tasks.push(
-      createInteractiveTask({
-        id: 'task_lens',
-        title: 'Clean the Fresnel lens',
-        prompt: 'Clean the glass lens',
-        modalKind: 'lens',
-        position: new THREE.Vector3(0, Lighthouse.TOP_Y + 1.5, -1.3),
-        parent: this.lighthouse.group,
-        collision: this.collision,
-        onOpenModal: (kind, taskId) => this.openTaskModal(kind, taskId),
-        onComplete: onTaskDone,
-      }),
-    );
-
-    this.tasks.push(
-      createInteractiveTask({
-        id: 'task_oil',
-        title: 'Tend oil & wick',
-        prompt: 'Refill oil & trim wick',
-        modalKind: 'oil',
-        position: new THREE.Vector3(1.13, Lighthouse.TOP_Y + 1.0, 0.65),
-        parent: this.lighthouse.group,
-        collision: this.collision,
-        onOpenModal: (kind, taskId) => this.openTaskModal(kind, taskId),
-        onComplete: onTaskDone,
-      }),
-    );
-
-    this.tasks.push(
-      createInteractiveTask({
-        id: 'task_clock',
-        title: this.day >= 4 ? 'Free & wind the clockwork' : 'Wind the clockwork',
-        prompt: 'Open clockwork escapement',
-        modalKind: 'clock',
-        position: new THREE.Vector3(-1.13, Lighthouse.TOP_Y + 1.2, 0.65),
-        parent: this.lighthouse.group,
-        collision: this.collision,
-        onOpenModal: (kind, taskId) => this.openTaskModal(kind, taskId),
-        onComplete: onTaskDone,
-      }),
-    );
-
-    this.tasks.push(
-      createInteractiveTask({
-        id: 'task_log',
-        title: 'Write the Keeper’s Log',
-        prompt: 'Open Keeper’s Logbook',
-        modalKind: 'log',
-        position: new THREE.Vector3(Lighthouse.LOG_DESK_POS.x, 1.0, Lighthouse.LOG_DESK_POS.z),
-        parent: this.lighthouse.group,
-        collision: this.collision,
-        onOpenModal: (kind, taskId) => {
-          void AudioEngine.play('log', -8);
-          this.openTaskModal(kind, taskId);
-        },
-        onComplete: onTaskDone,
-      }),
-    );
-  }
-
-  private beginSleep(): void {
-    if (this.phase === 'sleep') return;
-    this.phase = 'sleep';
-    this.player.physicsEnabled = false;
-    void AudioEngine.play('bed', -6);
-    this.showAmbientCue('[Night falls over Eilean Mòr...]', 2400);
-    this.fadeInstant = false;
-    this.fadeOpacity = 1;
-    this.emitHud();
-
-    window.setTimeout(() => {
-      if (this.disposed) return;
-      const finishedDay = this.day;
-      const entry =
-        this.customDiaryEntryForDay ??
-        DIARY_ENTRIES_BY_DAY[finishedDay] ??
-        DIARY_ENTRIES_BY_DAY[5];
-      this.diaryEntries[finishedDay] = entry;
-      this.diaryNoticeTimer = 9.0;
-
-      this.day += 1;
-      saveWatchProgress({ day: this.day, diaryEntries: this.diaryEntries });
-
-      if (!this.getUrlParam('time')) {
-        this.setTimeOfDay(this.dayPresetFor(this.day));
-      }
-
-      const bedWake = new THREE.Vector3(0.2, 0.1, -3.5).applyMatrix4(this.lighthouse.group.matrixWorld);
-      this.player.position.copy(bedWake);
-      this.player.yaw = this.island.towerYaw();
-      this.safeSpot.copy(bedWake);
-
-      this.phase = 'morning';
-      this.player.physicsEnabled = true;
-      this.player.velocity.set(0, 0, 0);
-      this.setupDayState();
-      this.fadeOpacity = 0;
-      this.emitHud();
-    }, 2600);
-  }
-
   public applySettings(s: GameSettings): void {
     this.settings = s;
     AudioEngine.muted = s.muted;
@@ -713,17 +561,8 @@ export class FlannanGameEngine {
     this.renderer.shadowMap.enabled = !this.isSoftwareGl && s.shadows >= 1;
     this.sun.castShadow = !this.isSoftwareGl && s.shadows >= 1;
     if (this.lighthouse) this.lighthouse.applyShadows(s.shadows);
-    const rain = this.indoors ? 0 : ATMOSPHERE_PRESETS[this.timePreset].rain;
-    this.post.applySettings(s, this.baseVignette, rain);
+    this.post.applySettings(s, this.air.vignette, this.indoors ? 0 : this.rainDay);
     this.handleResize();
-    this.emitHud();
-  }
-
-  public setTimeOfDay(t: TimePresetName): void {
-    this.timePreset = t;
-    this.applyAtmosphere(t);
-    this.weather.rain = ATMOSPHERE_PRESETS[t].rain;
-    this.applySettings(this.settings);
   }
 
   public handleResize(): void {
@@ -740,14 +579,64 @@ export class FlannanGameEngine {
   }
 
   public lookBy(dx: number, dy: number): void {
-    if (!this.ready || this.prologueActive) return;
-    this.player.lookBy(dx, dy, this.settings.look_sensitivity);
+    if (!this.ready || this.paused || this.controls === 'none' || this.page) return;
+    const zoom = this.player.camera.fov / this.player.baseFov;
+    this.player.lookBy(dx, dy, this.settings.look_sensitivity * Math.min(1, zoom));
+  }
+
+  private currentTarget(): InteractableTarget | null {
+    if (!this.ready || this.controls !== 'free' || this.capture || this.fadeState.opacity > 0.5) return null;
+    return this.player.target(this.collision);
   }
 
   public interactPressed(): void {
-    if (!this.ready || this.prologueActive) return;
-    const t = this.player.target(this.collision);
-    t?.interact();
+    if (!this.ready || this.paused) return;
+    if (this.capture) {
+      this.capture.press();
+      return;
+    }
+    const t = this.currentTarget();
+    if (!t) return;
+    const step = t.hold?.();
+    if (step) {
+      this.holding = { target: t, step };
+      this.mustRelease = false;
+      step.onStart?.();
+    } else t.interact();
+  }
+
+  public interactReleased(): void {
+    this.capture?.release?.();
+    this.holding?.step.onStop?.();
+    this.holding = null;
+    this.mustRelease = false;
+  }
+
+  private updateHold(delta: number, target: InteractableTarget | null): void {
+    if (!this.holding) return;
+    const { step } = this.holding;
+    if (target?.id !== this.holding.target.id || target.hold?.() !== step) {
+      this.interactReleased();
+      return;
+    }
+    if (this.mustRelease) return;
+    const cycles = step.cycles ?? 1;
+    const s = this.holdProgress.get(step) ?? { p: 0, cycle: 0 };
+    this.holdProgress.set(step, s);
+    s.p = Math.min(1, s.p + delta / step.seconds);
+    step.onTick?.((s.cycle + s.p) / cycles, delta);
+    if (s.p < 1) return;
+    s.cycle += 1;
+    if (s.cycle < cycles) {
+      s.p = 0;
+      this.mustRelease = true;
+      step.onCycle?.(s.cycle);
+      return;
+    }
+    this.holdProgress.delete(step);
+    this.holding = null;
+    step.onStop?.();
+    step.onDone();
   }
 
   private afterDraw(cb: () => void): void {
@@ -779,7 +668,7 @@ export class FlannanGameEngine {
     const now = performance.now();
     const rawDelta = (now - this.lastTime) / 1000;
     this.lastTime = now;
-    const delta = Math.min(rawDelta, 0.1);
+    const delta = this.paused ? 0 : Math.min(rawDelta, 0.1);
     this.elapsed += delta;
 
     const ms = Math.max(rawDelta * 1000, 0.1);
@@ -791,13 +680,15 @@ export class FlannanGameEngine {
       this.worstMs = ms;
     }
 
-    if (this.diaryNoticeTimer > 0) {
-      this.diaryNoticeTimer = Math.max(0, this.diaryNoticeTimer - delta);
+    if (this.subtitleLeft > 0) {
+      this.subtitleLeft -= delta;
+      if (this.subtitleLeft <= 0) this.cue = null;
     }
 
-    // Keep global exterior lighting & fog untouched above ground; only damp smoothly when entering underground vault
+    this.director.update(delta);
+    this.updateAir(delta);
+
     const underground = this.lighthouse.isUnderground(this.player.position);
-    this.underground = underground;
     this.undergroundBlend = THREE.MathUtils.damp(this.undergroundBlend, underground ? 1 : 0, 5.5, delta);
 
     const waveCrash = this.island.getWaveCrashIntensity(this.elapsed);
@@ -809,38 +700,43 @@ export class FlannanGameEngine {
       : THREE.MathUtils.clamp(1.12 - elevAboveSea * 0.032, 0.34, 1.0);
     this.weather.update(delta);
 
-    const indoors = underground || this.lighthouse.isIndoors(this.player.position);
-    if (indoors !== this.indoors) {
-      this.indoors = indoors;
-      this.post.uniforms.rain.value = indoors ? 0.0 : ATMOSPHERE_PRESETS[this.timePreset].rain;
-    }
+    const indoors = underground || this.lighthouse.isIndoors(this.player.eye ?? this.player.position);
+    this.indoorBlend = THREE.MathUtils.damp(this.indoorBlend, indoors ? 1 : 0, 2.2, delta);
+    this.weather.indoors = indoors;
+    if (indoors !== this.indoors) this.indoors = indoors;
+    this.post.uniforms.rain.value = indoors || this.scope ? 0 : this.rainDay;
+    this.post.uniforms.dread.value = THREE.MathUtils.damp(this.post.uniforms.dread.value, this.dread, 1.6, delta);
+    this.post.uniforms.eyelids.value = this.eyelids;
+    this.weather.dread = this.dread;
 
     const windState = this.wind.update(delta);
-    this.player.update(delta, this.moveInput, this.collision, windState, indoors);
+    this.player.physicsEnabled = this.controls === 'free' && !this.player.eye && delta > 0;
+    this.player.update(delta, this.holding ? this.still : this.moveInput, this.collision, windState, indoors);
+    this.lighthouse.setViewer(this.player.head.position);
     this.lighthouse.update(delta, windState);
-    if (this.stormDebris) this.stormDebris.update(delta, windState);
+    this.stormDebris.update(delta, windState);
     this.gulls.update(delta);
 
-    const currentTarget = !this.prologueActive && this.ready ? this.player.target(this.collision) : null;
+    const currentTarget = this.currentTarget();
+    this.updateHold(delta, currentTarget);
 
     this.player.camera.getWorldDirection(this.listenerFwd);
     AudioEngine.updateListener(this.player.head.position, this.listenerFwd, this.listenerUp);
 
-    const preset = ATMOSPHERE_PRESETS[this.timePreset];
-    const baseSun = preset.light_energy * (preset.night ? 1.45 : 2.30);
-    const baseHemi = preset.night ? 0.24 : this.timePreset === 'dusk' ? 0.50 : 0.68;
-    const baseAmb = preset.night ? 0.10 : this.timePreset === 'dusk' ? 0.18 : 0.23;
+    const p = this.air;
+    this.sun.intensity = p.light_energy * (1 - this.undergroundBlend);
+    this.hemi.intensity = THREE.MathUtils.lerp(p.hemi, 0.03, this.undergroundBlend);
+    this.ambient.intensity = THREE.MathUtils.lerp(p.ambient_energy, 0.016, this.undergroundBlend);
+    const outside = p.fog_density * this.fogDay * this.fogScale;
+    const density = THREE.MathUtils.lerp(outside, Math.min(outside, underground ? 0.008 : 0.04), this.indoorBlend);
+    (this.scene.fog as THREE.FogExp2).density = density;
+    this.island.setSeaFogDensity(density);
 
-    this.sun.intensity = THREE.MathUtils.lerp(baseSun, 0.0, this.undergroundBlend);
-    this.hemi.intensity = THREE.MathUtils.lerp(baseHemi, 0.05, this.undergroundBlend);
-    this.ambient.intensity = THREE.MathUtils.lerp(baseAmb, 0.03, this.undergroundBlend);
-    const targetFogDensity = THREE.MathUtils.lerp(preset.fog_density, 0.008, this.undergroundBlend);
-    (this.scene.fog as THREE.FogExp2).density = targetFogDensity;
-    this.island.setSeaFogDensity(targetFogDensity);
-
-    const wantLantern = this.timePreset === 'night' || underground;
+    const wantLantern =
+      this.lantern === 'on' || (this.lantern === 'auto' && !this.player.eye && (p.darkness > 0.42 || underground));
     if (wantLantern !== this.player.lanternOn()) {
       this.player.setLantern(wantLantern);
+      if (this.elapsed > 2) void AudioEngine.play('rag', -16);
     }
 
     this.island.updateFrame(this.elapsed, this.player.head.position, this.lighthouse.lanternWorld());
@@ -852,14 +748,13 @@ export class FlannanGameEngine {
     ) {
       this.safeSpot.copy(this.player.position);
     }
-    if (this.player.position.y < SEA_Y + 0.15 && !this.prologueActive) {
+    if (this.player.position.y < SEA_Y + 0.15 && this.controls === 'free') {
       this.player.position.copy(this.safeSpot);
       this.player.velocity.set(0, 0, 0);
     }
 
-    this.updateSteps(delta, indoors);
     this.post.render(this.renderer, this.scene, this.player.camera, this.elapsed);
-    this.emitHud(currentTarget, false);
+    this.emitHud(currentTarget);
 
     if (this.isSoftwareGl) {
       this.afterDraw(this.tick);
@@ -868,77 +763,73 @@ export class FlannanGameEngine {
     }
   };
 
-  private updateSteps(delta: number, indoors: boolean): void {
-    if (!this.player.physicsEnabled || this.moveInput.length() < 0.1 || !this.player.onFloor) {
-      this.stepTimer = 0;
-      return;
-    }
-    this.stepTimer += delta;
-    if (this.stepTimer < 0.5) return;
-    this.stepTimer = 0;
-    let name = indoors ? 'step_wood1' : 'step_gravel1';
-    if (indoors && Math.random() < 0.4) name = 'step_wood2';
-    if (!indoors && Math.random() < 0.6) name = `step_gravel${Math.random() < 0.5 ? 2 : 3}`;
-    void AudioEngine.playAt(name, this.player.position, -10, 8);
+  private footstep(): void {
+    const l = this.lighthouse.group.worldToLocal(_local.copy(this.player.position));
+    const r = Math.hypot(l.x, l.z);
+    let kind: 'stone' | 'wood' | 'gravel' = 'gravel';
+    if (l.y > Lighthouse.TOP_Y - 0.6 || (r < Lighthouse.R_IN + 0.3 && l.y > -0.5)) kind = 'stone';
+    else if (this.indoors) kind = l.z < -2.6 && l.x < 1.5 && l.y > -0.5 ? 'wood' : l.y < -0.3 ? 'wood' : 'stone';
+    else if (this.island.onWalk(this.player.position)) kind = 'wood';
+    const n = 1 + Math.floor(Math.random() * (kind === 'wood' ? 2 : 3));
+    void AudioEngine.playAt(`step_${kind}${n}`, this.player.position, kind === 'stone' ? -13 : -11, 8);
   }
 
-  private emitHud(prefetchedTarget?: ReturnType<PlayerController['target']>, force = true): void {
-    const t =
-      prefetchedTarget !== undefined
-        ? prefetchedTarget
-        : !this.prologueActive && this.ready
-          ? this.player.target(this.collision)
-          : null;
-    const objective =
-      this.tasks.length === 0 ? `Day ${this.day} · Routine complete` : `Day ${this.day} · ${this.tasks[0].title}`;
-    const prompt = t ? t.getPrompt() : '';
-    const canInteract = t !== null;
-    const sub = this.settings.subtitles ? this.subtitle : null;
+  private emitHud(target: InteractableTarget | null): void {
+    const step = this.holding?.step;
+    const held = step ? this.holdProgress.get(step) : undefined;
+    let prompt = target && !this.page ? target.getPrompt() : '';
+    if (this.mustRelease && step?.releasePrompt) prompt = step.releasePrompt;
     const lookLabel = ['CRUNCH', 'PHOTO'][this.settings.look_mode];
-    const shadowLabel = ['off', 'sun+window', 'sun+window+lantern'][this.settings.shadows];
-    const info = `${lookLabel} ${paletteName(this.settings.palette)} · ${this.timePreset} · ${this.renderHeightLabel}p · shadows ${shadowLabel}`;
+    const shadowLabel = ['off', 'sun+window', 'full'][this.settings.shadows];
 
-    const sig = `${objective}|${prompt}|${canInteract}|${sub?.text ?? ''}|${this.fadeOpacity.toFixed(3)}|${this.fadeInstant}|${this.prologueActive}|${this.modalSeq}|${this.barometerChecked}|${this.phase}|${this.day}|${this.diaryNoticeTimer > 0}|${info}`;
-    if (!force && sig === this.lastHudSignature && this.elapsed - this.lastStatsEmitTime < 0.5) {
-      return;
-    }
-    this.lastHudSignature = sig;
-    this.lastStatsEmitTime = this.elapsed;
-
-    this.onHudUpdate({
+    const snap: HudSnapshot = {
+      ready: this.ready,
       fps: Math.round(this.fpsAvg),
       worstMs: Math.round(this.worstMs),
       drawCalls: this.renderer.info.render.calls,
       tris: this.renderer.info.render.triangles,
-      info,
-      objective,
+      info: `${lookLabel} ${paletteName(this.settings.palette)} · ${this.moodName} · ${this.renderHeightLabel}p · shadows ${shadowLabel}`,
+      day: this.director?.day ?? this.progress.day,
+      objective: this.controls === 'none' ? '' : this.objective,
+      remaining: this.director?.remaining() ?? [],
       prompt,
-      canInteract,
-      subtitle: sub,
-      fadeOpacity: this.fadeOpacity,
-      fadeInstant: this.fadeInstant,
-      prologueActive: this.prologueActive,
-      modalEvent: this.lastModalEvent,
-      weather: getDailyWeatherSpec(this.day),
-      barometerChecked: this.barometerChecked,
-      sleeping: this.phase === 'sleep',
-      day: this.day,
-      diaryNotice: this.diaryNoticeTimer > 0,
-      diaryEntries: { ...this.diaryEntries },
-    });
+      canInteract: target !== null || this.capture !== null,
+      hold: held ? Math.round((this.mustRelease ? 1 : held.p) * 50) / 50 : null,
+      holdCycle: held?.cycle ?? 0,
+      holdCycles: step?.cycles ?? 1,
+      subtitle: this.settings.subtitles ? this.cue : null,
+      fade: this.fadeState,
+      card: this.card,
+      page: this.page,
+      signal: this.signal,
+      scope: this.scope,
+      letterbox: this.letterbox,
+      skippable: this.skippable !== null,
+      playing: this.controls !== 'none',
+      diary: this.progress.diary,
+      papers: this.progress.papers,
+      exit: this.exitFlag,
+    };
+    const { fps, worstMs, drawCalls, tris, ...rest } = snap;
+    void fps, worstMs, drawCalls, tris;
+    const sig = JSON.stringify(rest);
+    if (sig === this.lastHudSignature && this.elapsed - this.lastStatsEmitTime < 0.5) return;
+    this.lastHudSignature = sig;
+    this.lastStatsEmitTime = this.elapsed;
+    this.onHudUpdate(snap);
   }
 
   public dispose(): void {
     this.disposed = true;
     cancelAnimationFrame(this.frameId);
     window.clearTimeout(this.frameId);
-    if (this.sfxCaptionTimer !== null) window.clearTimeout(this.sfxCaptionTimer);
     this.resizeObs.disconnect();
     this.weather.dispose();
     this.gulls?.dispose();
-    for (const h of this.passiveHandles) h.dispose();
-    for (const t of this.tasks) t.dispose();
+    this.director?.dispose();
+    AudioEngine.resume();
     AudioEngine.stopAllLoops();
+    this.scene.traverse((o) => (o as THREE.Mesh).geometry?.dispose?.());
     this.post.dispose();
     this.renderer.dispose();
     this.renderer.domElement.remove();

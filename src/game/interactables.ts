@@ -1,114 +1,13 @@
 import * as THREE from 'three';
 import * as BufferGeometryUtils from 'three/addons/utils/BufferGeometryUtils.js';
 import { AudioEngine } from './audio';
-import type { CollisionWorld, InteractableTarget } from './physics';
+import type { CollisionWorld } from './physics';
 
 export interface SubtitleCue {
   speaker?: string;
   text: string;
-  isAmbient?: boolean;
-}
-
-export type InteractiveModalKind =
-  | 'orders'
-  | 'barometer'
-  | 'lens'
-  | 'oil'
-  | 'clock'
-  | 'log'
-  | 'store';
-
-export interface DailyWeatherSpec {
-  day: number;
-  pressureMb: number;
-  pressureOptions: number[];
-  tendency: string;
-  seaState: string;
-  seaOptions: string[];
-  skyNote: string;
-  incidentNote: string;
-  incidentOptions: string[];
-}
-
-export function getDailyWeatherSpec(day: number): DailyWeatherSpec {
-  const specs: DailyWeatherSpec[] = [
-    {
-      day: 1,
-      pressureMb: 1004,
-      pressureOptions: [1016, 1004, 992, 980],
-      tendency: 'Steady, falling slow',
-      seaState: 'Heavy Atlantic swell',
-      seaOptions: ['Flat calm harbor', 'Heavy Atlantic swell', 'Violent cliff breakers'],
-      skyNote: 'Thick grey mist, light rain',
-      incidentNote: 'Boat departed before dusk; Standing Orders read and lamp lit.',
-      incidentOptions: [
-        'Relief ship anchored safely off the pier.',
-        'Boat departed before dusk; Standing Orders read and lamp lit.',
-        'Storm carried away the western jetty rail.',
-      ],
-    },
-    {
-      day: 2,
-      pressureMb: 996,
-      pressureOptions: [1008, 996, 984, 972],
-      tendency: 'Falling steadily',
-      seaState: 'Rough breaking surf',
-      seaOptions: ['Light harbour ripple', 'Rough breaking surf', 'Glassy dead calm'],
-      skyNote: 'Overcast gale from the east',
-      incidentNote: 'Oil-store door found ajar; damp prints crossed the flagstones.',
-      incidentOptions: [
-        'Oil-store door found ajar; damp prints crossed the flagstones.',
-        'Two supply boats arrived at noon.',
-        'All doors bolted; nothing out of place.',
-      ],
-    },
-    {
-      day: 3,
-      pressureMb: 988,
-      pressureOptions: [1001, 988, 976, 964],
-      tendency: 'Falling fast — gale near',
-      seaState: 'Heavy storm surge',
-      seaOptions: ['Calm morning tide', 'Heavy storm surge', 'Thin summer mist'],
-      skyNote: 'Low slate cloud, faint smell of peat smoke',
-      incidentNote: 'No relief boat on the horizon; sea breaking high against the cliff.',
-      incidentOptions: [
-        'Mail tender docked safely at the lower quay.',
-        'Fog cleared completely before midday.',
-        'No relief boat on the horizon; sea breaking high against the cliff.',
-      ],
-    },
-    {
-      day: 4,
-      pressureMb: 976,
-      pressureOptions: [994, 982, 976, 962],
-      tendency: 'Deep storm trough',
-      seaState: 'Violent cliff breakers',
-      seaOptions: ['Moderate coastal swell', 'Violent cliff breakers', 'Still glass water'],
-      skyNote: 'Black night squall, zero visibility',
-      incidentNote: 'Clockwork seized near midnight; rope struck the jetty like knocking.',
-      incidentOptions: [
-        'Clockwork seized near midnight; rope struck the jetty like knocking.',
-        'Gear ran smooth without pause all night.',
-        'Clear starlight across the Sound.',
-      ],
-    },
-    {
-      day: 5,
-      pressureMb: 971,
-      pressureOptions: [989, 978, 971, 958],
-      tendency: 'Extreme low — severe storm',
-      seaState: 'Mountainous surf over rock',
-      seaOptions: ['Gentle ebb tide', 'Mountainous surf over rock', 'Light coastal breeze'],
-      skyNote: 'Blinding spray & fog across the Sound',
-      incidentNote: 'Fresh ink appeared on the Standing Orders. The flame still burns.',
-      incidentOptions: [
-        'Fresh ink appeared on the Standing Orders. The flame still burns.',
-        'Relief crew landed and took over the watch.',
-        'Lantern extinguished until calm weather.',
-      ],
-    },
-  ];
-  return specs[Math.min(day - 1, specs.length - 1)];
+  /** voice = someone speaks; thought = Christopher; sound = a caption for a noise. */
+  kind: 'voice' | 'thought' | 'sound';
 }
 
 export class DoorController {
@@ -124,6 +23,10 @@ export class DoorController {
   private animDur = 0.85;
   private leafMeshGroup: THREE.Group;
   private onToggleCaption?: (open: boolean) => void;
+  private closeSoundPending = false;
+  /** Set while a scene needs this door left alone. */
+  public locked = false;
+  public onUsed?: (open: boolean) => void;
   private cachedColliderMatrix = new THREE.Matrix4();
   private colliderMatrixDirty = true;
   private doorWidth = 1;
@@ -209,7 +112,14 @@ export class DoorController {
       object3D: leafAnchor,
       boxSize: new THREE.Vector3(width, height, 0.42),
       getPrompt: () => (this.isOpen ? 'Close door' : 'Open door'),
-      interact: () => this.toggle(),
+      interact: () => {
+        if (this.locked) {
+          void AudioEngine.playAt('door_close', this.worldCentre(), -12, 12);
+          return;
+        }
+        this.toggle();
+        this.onUsed?.(this.isOpen);
+      },
     });
   }
 
@@ -222,6 +132,8 @@ export class DoorController {
     this.colliderMatrixDirty = true;
     if (animate) {
       this.onToggleCaption?.(value);
+      this.closeSoundPending = !value;
+      if (value) void AudioEngine.playAt('door_open', this.worldCentre(), -5, 18);
       this.startDeg = this.currentDeg;
       this.targetDeg = value ? this.openAngleDeg : 0;
       this.animDur = value ? this.openTime : this.closeTime;
@@ -234,9 +146,18 @@ export class DoorController {
     }
   }
 
+  public worldCentre(): THREE.Vector3 {
+    this.leafMeshGroup.updateWorldMatrix(true, false);
+    return new THREE.Vector3(this.doorWidth * 0.5, 0, 0).applyMatrix4(this.leafMeshGroup.matrixWorld);
+  }
+
   public update(delta: number): boolean {
     if (this.animT >= 1) return false;
     this.animT = Math.min(1, this.animT + delta / Math.max(this.animDur, 0.01));
+    if (this.closeSoundPending && this.animT > 0.82) {
+      this.closeSoundPending = false; // the latch lands with the leaf, not with the hand
+      void AudioEngine.playAt('door_close', this.worldCentre(), -4, 18);
+    }
     let k: number;
     if (this.isOpen) {
       const inv = 1 - this.animT;
@@ -252,144 +173,4 @@ export class DoorController {
     this.colliderMatrixDirty = true;
     return true;
   }
-}
-
-export interface TaskItem {
-  id: string;
-  title: string;
-  modalKind: InteractiveModalKind;
-  completed: boolean;
-  startOrInteract: () => void;
-  markCompleted: () => void;
-  getPrompt: () => string;
-  dispose: () => void;
-}
-
-export function createInteractiveTask(opts: {
-  id: string;
-  title: string;
-  prompt: string;
-  modalKind: InteractiveModalKind;
-  position: THREE.Vector3;
-  boxSize?: THREE.Vector3;
-  parent: THREE.Object3D;
-  collision: CollisionWorld;
-  keepInspectableAfterDone?: boolean;
-  inspectPrompt?: string;
-  onOpenModal: (modalKind: InteractiveModalKind, taskId: string) => void;
-  onComplete: (task: TaskItem) => void;
-}): TaskItem {
-  const anchor = new THREE.Object3D();
-  anchor.position.copy(opts.position);
-  opts.parent.add(anchor);
-
-  const task: TaskItem = {
-    id: opts.id,
-    title: opts.title,
-    modalKind: opts.modalKind,
-    completed: false,
-    startOrInteract() {
-      opts.onOpenModal(opts.modalKind, opts.id);
-    },
-    markCompleted() {
-      if (task.completed) return;
-      task.completed = true;
-      if (!opts.keepInspectableAfterDone) {
-        opts.collision.removeInteractable(opts.id);
-      }
-      opts.onComplete(task);
-    },
-    getPrompt() {
-      if (task.completed && opts.inspectPrompt) return opts.inspectPrompt;
-      return opts.prompt;
-    },
-    dispose() {
-      opts.collision.removeInteractable(opts.id);
-      anchor.removeFromParent();
-    },
-  };
-
-  opts.collision.addInteractable({
-    id: opts.id,
-    object3D: anchor,
-    boxSize: opts.boxSize ?? new THREE.Vector3(1.15, 2.2, 1.15),
-    getPrompt: () => task.getPrompt(),
-    interact: () => task.startOrInteract(),
-  });
-
-  return task;
-}
-
-export interface StandingOrdersSection {
-  roman: string;
-  heading: string;
-  body: string;
-}
-
-export const STANDING_ORDERS_SECTIONS: StandingOrdersSection[] = [
-  {
-    roman: 'I',
-    heading: 'Clean the Lens',
-    body: 'Climb to the lantern room each morning and wipe salt spray and soot off the glass lens until it shines clear.',
-  },
-  {
-    roman: 'II',
-    heading: 'Oil & Wick',
-    body: 'Trim the charred cotton wick even, then refill the paraffin tank up to the mark—never let the burner run dry.',
-  },
-  {
-    roman: 'III',
-    heading: 'Wind the Clockwork',
-    body: 'Crank the iron weights back to the top so the beam keeps turning. If frost locks the brass gears, clear them first.',
-  },
-  {
-    roman: 'IV',
-    heading: 'Barometer & Log',
-    body: 'Read the brass barometer on the ground-floor wall, then write the pressure, sea state, and daily events into the Log.',
-  },
-  {
-    roman: 'V',
-    heading: 'Oil Store & Relief',
-    body: 'Check the cellar casks and keep the heavy store door bolted after you leave. Relief boats sail only when the sea permits.',
-  },
-];
-
-export const STANDING_ORDERS_POSTSCRIPT =
-  'Margin note in faded ink: "Do not answer knocking at the door after dark. Tend the flame and watch the glass."';
-
-export interface PassiveInteractableHandle {
-  dispose: () => void;
-}
-
-export function createPassiveInspectable(opts: {
-  id: string;
-  prompt: string;
-  position: THREE.Vector3;
-  boxSize?: THREE.Vector3;
-  parent: THREE.Object3D;
-  collision: CollisionWorld;
-  sfx?: string;
-  onInteract: () => void;
-}): PassiveInteractableHandle {
-  const anchor = new THREE.Object3D();
-  anchor.position.copy(opts.position);
-  opts.parent.add(anchor);
-
-  opts.collision.addInteractable({
-    id: opts.id,
-    object3D: anchor,
-    boxSize: opts.boxSize ?? new THREE.Vector3(0.75, 1.4, 0.75),
-    getPrompt: () => opts.prompt,
-    interact: () => {
-      if (opts.sfx) void AudioEngine.play(opts.sfx, -8);
-      opts.onInteract();
-    },
-  });
-
-  return {
-    dispose() {
-      opts.collision.removeInteractable(opts.id);
-      anchor.removeFromParent();
-    },
-  };
 }

@@ -44,3 +44,41 @@ canvas {
   width: 100%;
   height: 100%;
 }
+
+/* Christopher's hand, and the other one. */
+.font-hand {
+  font-family: "Homemade Apple", "IM Fell English", Georgia, cursive;
+  font-size-adjust: none;
+}
+
+.font-hand-other {
+  font-family: "Reenie Beanie", "IM Fell English", Georgia, cursive;
+}
+
+.paper {
+  background:
+    radial-gradient(120% 90% at 50% 45%, transparent 55%, rgba(20, 32, 42, 0.34) 100%),
+    radial-gradient(40% 30% at 82% 18%, rgba(40, 56, 68, 0.14), transparent 70%),
+    #b9c5cd;
+  box-shadow: 0 10px 60px rgba(0, 0, 0, 0.75);
+}
+
+@keyframes rise {
+  from { opacity: 0; transform: translateY(5px); }
+  to { opacity: 1; transform: none; }
+}
+
+@keyframes appear {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+.page-in { animation: rise 0.35s ease-out; }
+.card-in { animation: appear 1.1s ease-out both; }
+.card-in-late { animation: appear 1.3s 0.35s ease-out both; }
+.thought-in { animation: appear 0.7s ease-out; }
+.objective-in { animation: appear 1.2s ease-out; }
+
+@media (prefers-reduced-motion: reduce) {
+  .page-in, .card-in, .card-in-late, .thought-in, .objective-in { animation: none; }
+}
