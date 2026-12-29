@@ -6,6 +6,8 @@ import type { DoorController } from './interactables';
 import * as BufferGeometryUtils from 'three/addons/utils/BufferGeometryUtils.js';
 import { AudioEngine } from './audio';
 import { buildSpiralRailSegments, isPointInUndergroundVault } from './lighthouseLayout';
+import { drawBack, installLightWalls, placeLightWalls, setDoorsOpen } from './lightWalls';
+import type { Footprint } from './terrainCut';
 import { StoreRoom } from './storeRoom';
 import { Tex } from './tex';
 import { HangingPendulum, type WindState } from './windPhysics';
@@ -49,7 +51,17 @@ export class Lighthouse extends RoomKit {
   public static readonly SHED_STAIR_TOP_Z = -0.6;
   public static readonly SHED_STAIR_BOTTOM_Z = -4.4;
   public static readonly STORE_FRONT_Z = -5.2;
-  public static readonly TERRAIN_HOLE = { x: 3.75, z: -4.4, w: 1.1, d: 3.8 };
+
+  /** Ground the building stands on, in local [x, z]. Every edge runs under a wall, never outside one. */
+  public static footprints(): Footprint[] {
+    const tower: Footprint = [];
+    for (let k = 0; k < 24; k++) {
+      const p = MeshBuilder.polar(k * 15, 3.62, 0);
+      tower.push([p.x, p.z]);
+    }
+    const rect = (x0: number, x1: number, z0: number, z1: number): Footprint => [[x0, z0], [x1, z0], [x1, z1], [x0, z1]];
+    return [tower, rect(-1.5, 1.5, -6.3, -2.4), rect(2.45, 6.35, -6.45, 1.8)];
+  }
 
   public static readonly ORDERS_DESK_POS = new THREE.Vector3(1.42, 0, 1.47);
   public static readonly ORDERS_DESK_YAW = degToRad(44);
@@ -108,6 +120,8 @@ export class Lighthouse extends RoomKit {
     this.group.position.copy(pos);
     this.group.rotation.y = yawRad;
     this.group.updateMatrixWorld(true);
+    installLightWalls();
+    placeLightWalls(pos, yawRad);
 
     // Custom matte-rim architectural glass: completely free of PointLight/SpotLight circular specular hotspots
     this.windowPaneMat = new THREE.ShaderMaterial({
@@ -982,6 +996,21 @@ export class Lighthouse extends RoomKit {
     this.batchBox(skinSize, pos.clone().addScaledVector(out, 0.045), outside, 1);
   }
 
+  /** Dressed corner stones, long and short in turn, over the seam where two outer walls meet. */
+  private quoins(x: number, z: number, sx: number, sz: number, y1: number): void {
+    const h = 0.34;
+    for (let y = -0.4, k = 0; y < y1 - 0.02; y += h, k++) {
+      const hh = Math.min(h, y1 - y);
+      const [a, b] = k % 2 ? [0.46, 0.27] : [0.27, 0.46];
+      this.batchBox(
+        new THREE.Vector3(a, hh, b),
+        new THREE.Vector3(x - sx * (a / 2 - 0.018), y + hh / 2, z - sz * (b / 2 - 0.018)),
+        this._stone,
+        1,
+      );
+    }
+  }
+
   private buildBedroom(): void {
     const zBack = -6.35;
     const wh = 3.2;
@@ -1091,6 +1120,8 @@ export class Lighthouse extends RoomKit {
     this.batchBox(new THREE.Vector3(0.1, 0.26, 0.18), new THREE.Vector3(1.17, 1.71, -4.5), this._sackIn, 2);
 
     // Real exterior overcast sky SpotLight shining through the cutout bedroom window
+    this.quoins(-1.645, -6.445, -1, -1, 2.5);
+    this.quoins(1.645, -6.445, 1, -1, 2.5);
     const winSpot = new THREE.SpotLight(0xd5dee8, 9.8, 9.2, 0.92, 0.6, 1.15);
     winSpot.position.set(0.45, 1.72, zBack - 0.35);
     const winTarget = new THREE.Object3D();
@@ -1134,6 +1165,10 @@ export class Lighthouse extends RoomKit {
     this.group.add(shedPane);
     const shedWinXf = this.group.matrixWorld.clone().multiply(new THREE.Matrix4().makeTranslation(6.31, 1.84, -1.2));
     this.collision.addBox(new THREE.Vector3(0.25, 0.58, 0.78), new THREE.Vector3(0, 0, 0), shedWinXf, false);
+
+    this.quoins(6.545, 1.995, 1, 1, 2.75);
+    this.quoins(6.545, -6.645, 1, -1, 2.75);
+    this.quoins(2.255, -6.645, -1, -1, 2.75);
 
     // Real sky light entering through shed window
     const shedSpot = new THREE.SpotLight(0xd5dee8, 8.8, 8.6, 0.92, 0.6, 1.15);
@@ -1233,7 +1268,8 @@ export class Lighthouse extends RoomKit {
   }
 
   private buildGroundFloorProps(): void {
-    const bp = Lighthouse.p(158, 2.18, 0);
+    // Under the stair, out of the way of every door
+    const bp = Lighthouse.p(-118, 2.36, 0);
     const barrel = new THREE.CylinderGeometry(0.3, 0.3, 0.85, 12);
     this.batch(barrel, new THREE.Matrix4().makeTranslation(bp.x, bp.y + 0.455, bp.z), this._darkWoodIn, 2);
     barrel.dispose();
@@ -1256,21 +1292,21 @@ export class Lighthouse extends RoomKit {
     this.batch(torus, new THREE.Matrix4().makeTranslation(rp.x, rp.y + 0.29, rp.z).multiply(rx), this._sackIn, 2);
     torus.dispose();
 
-    // Wall coat rack & peg rail with hanging oilskin greatcoat & sou'wester hat (+20 deg, clear of stairs)
-    const pegIn = MeshBuilder.radial(20).negate();
+    // Wall coat rack & peg rail with hanging oilskin greatcoat & sou'wester hat (+28 deg, clear of the front door's swing)
+    const pegIn = MeshBuilder.radial(28).negate();
     const pegBasis = basisLookingAt(pegIn);
-    this.batchBox(new THREE.Vector3(0.62, 0.08, 0.04), Lighthouse.p(20, Lighthouse.R_IN - 0.025, 1.58), this._darkWoodIn, 2, pegBasis);
+    this.batchBox(new THREE.Vector3(0.62, 0.08, 0.04), Lighthouse.p(28, Lighthouse.R_IN - 0.025, 1.58), this._darkWoodIn, 2, pegBasis);
     for (const angOff of [-4, 0, 4]) {
-      this.batchBox(new THREE.Vector3(0.03, 0.05, 0.08), Lighthouse.p(20 + angOff, Lighthouse.R_IN - 0.06, 1.58), this._ironIn, 2, pegBasis);
+      this.batchBox(new THREE.Vector3(0.03, 0.05, 0.08), Lighthouse.p(28 + angOff, Lighthouse.R_IN - 0.06, 1.58), this._ironIn, 2, pegBasis);
     }
-    this.batchBox(new THREE.Vector3(0.32, 0.76, 0.1), Lighthouse.p(16, Lighthouse.R_IN - 0.09, 1.15), this._sackIn, 2, pegBasis);
-    this.batchBox(new THREE.Vector3(0.24, 0.09, 0.24), Lighthouse.p(24, Lighthouse.R_IN - 0.11, 1.65), this._darkWoodIn, 2, pegBasis);
+    this.batchBox(new THREE.Vector3(0.32, 0.76, 0.1), Lighthouse.p(25, Lighthouse.R_IN - 0.09, 1.15), this._sackIn, 2, pegBasis);
+    this.batchBox(new THREE.Vector3(0.24, 0.09, 0.24), Lighthouse.p(32, Lighthouse.R_IN - 0.11, 1.65), this._darkWoodIn, 2, pegBasis);
 
-    // Framed harbour chart on east lobby wall (+42 deg) & brass speaking tube beside stair door (+74 deg)
-    const chartIn = MeshBuilder.radial(42).negate();
+    // Framed harbour chart on east lobby wall (+47 deg) & brass speaking tube beside stair door (+74 deg)
+    const chartIn = MeshBuilder.radial(47).negate();
     const chartBasis = basisLookingAt(chartIn);
-    this.batchBox(new THREE.Vector3(0.58, 0.44, 0.04), Lighthouse.p(42, Lighthouse.R_IN - 0.025, 1.56), this._darkWoodIn, 2, chartBasis);
-    this.batchBox(new THREE.Vector3(0.5, 0.36, 0.046), Lighthouse.p(42, Lighthouse.R_IN - 0.028, 1.56), this._plasterIn, 2, chartBasis);
+    this.batchBox(new THREE.Vector3(0.58, 0.44, 0.04), Lighthouse.p(47, Lighthouse.R_IN - 0.025, 1.56), this._darkWoodIn, 2, chartBasis);
+    this.batchBox(new THREE.Vector3(0.5, 0.36, 0.046), Lighthouse.p(47, Lighthouse.R_IN - 0.028, 1.56), this._plasterIn, 2, chartBasis);
     const tubePos = Lighthouse.p(74, Lighthouse.R_IN - 0.06, 1.48);
     const tube = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.02, 1.2, 8), this.brassMat);
     tube.position.set(tubePos.x, 1.25, tubePos.z);
@@ -1767,6 +1803,15 @@ export class Lighthouse extends RoomKit {
     this.store = new StoreRoom(this.collision, pos, this.group, true);
   }
 
+  /** Keeps a carried light on the same side of the walls as the eye that carries it. */
+  public keepLightInside(eyeWorld: THREE.Vector3, light: THREE.PointLight): void {
+    const at = this.group.worldToLocal(light.getWorldPosition(new THREE.Vector3()));
+    drawBack(this.group.worldToLocal(eyeWorld.clone()), at);
+    light.parent!.worldToLocal(this.group.localToWorld(at));
+    light.position.copy(at);
+    light.updateMatrixWorld(true);
+  }
+
   public isUnderground(worldPos: THREE.Vector3): boolean {
     const p = this.group.worldToLocal(worldPos.clone());
     return isPointInUndergroundVault(p.x, p.y, p.z, Lighthouse.STORE_FLOOR_Y);
@@ -1885,6 +1930,12 @@ export class Lighthouse extends RoomKit {
     if (moved.includes(true)) {
       this.markWindowShadowsDirty(2);
     }
+    setDoorsOpen(
+      this.entranceDoor.openness,
+      this.bedroomDoor.openness,
+      this.stairDoor.openness,
+      this.store.door.openness,
+    );
     if (this.windowShadowDirtyFrames > 0) {
       this.windowShadowDirtyFrames -= 1;
       for (const w of this.windowSpotLights) {

@@ -5,6 +5,30 @@ import type { CollisionWorld } from './physics';
 import type { DoorController } from './interactables';
 import { CELLAR_ANNEX_BOUNDS } from './lighthouseLayout';
 
+/** A full sack lying on its side: slumped flat underneath, sewn shut at the ends, with two ears to lift it by. */
+function sackGeometry(seed: number): THREE.BufferGeometry {
+  const g = new THREE.SphereGeometry(1, 14, 12);
+  g.rotateX(Math.PI / 2); // poles at the sewn ends
+  const p = g.attributes.position;
+  const soft = (v: number, k: number) => Math.sign(v) * Math.abs(v) ** k;
+  for (let i = 0; i < p.count; i++) {
+    const z = p.getZ(i);
+    const end = Math.max(0, (Math.abs(z) - 0.72) / 0.28);
+    const r = Math.hypot(p.getX(i), p.getY(i)) || 1;
+    const full = Math.sqrt(1 - Math.min(1, Math.abs(z)) ** 5);
+    const cx = p.getX(i) / r;
+    const cy = p.getY(i) / r;
+    const lump = 1 + 0.045 * Math.sin(cx * 5 + z * 7 + seed * 1.9) + 0.035 * Math.sin(cy * 6 - z * 9 + seed * 2.7);
+    // toward the seam it loses its height but keeps its width
+    const x = soft(cx, 0.8) * 0.245 * Math.max(full, end * 0.72) * lump;
+    let y = soft(cy, 0.85) * 0.2 * Math.max(full * (1 - end * 0.85), 0.02) * lump;
+    y = Math.max(y, -0.185) - end * 0.05;
+    p.setXYZ(i, x, y, soft(z, 1.05) * 0.36 + end * Math.abs(cx) ** 6 * 0.03 * Math.sign(z));
+  }
+  g.computeVertexNormals();
+  return g;
+}
+
 export class StoreRoom extends RoomKit {
   public static readonly W = 6.0;
   public static readonly D = 5.0;
@@ -116,7 +140,7 @@ export class StoreRoom extends RoomKit {
       'store_door',
       StoreRoom.DOOR_W,
       StoreRoom.DOOR_H - 0.06,
-      new THREE.Vector3(x0, 0.022, fz - 0.04),
+      new THREE.Vector3(x0, 0.022, fz - 0.11),
       this.group,
       100,
       0,
@@ -155,12 +179,11 @@ export class StoreRoom extends RoomKit {
       new THREE.Vector3(2.3, 0.97, 0.3),
     ];
     sacks.forEach((pos, i) => {
-      const cap = new THREE.CapsuleGeometry(0.2, 0.38, 4, 8);
+      const cap = sackGeometry(i);
       const yaw = ((texHash(i, 3) - 0.5) * 16.0 * Math.PI) / 180;
       const m = new THREE.Matrix4()
         .makeTranslation(pos.x, pos.y, pos.z)
-        .multiply(new THREE.Matrix4().makeRotationY(yaw))
-        .multiply(new THREE.Matrix4().makeRotationX(Math.PI / 2));
+        .multiply(new THREE.Matrix4().makeRotationY(yaw));
       this.batch(cap, m, this._sackIn, 2);
       cap.dispose();
       const rotY = new THREE.Matrix4().makeRotationY(yaw);

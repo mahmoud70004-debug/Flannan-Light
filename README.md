@@ -24,7 +24,20 @@ npm run build
   - `figures.ts`, `props.ts` the people and the things.
 - `src/components/` the title screen, the HUD, pages and menus.
 - `tools/audio/` scripts that record the voice lines and synthesise the effects.
+- `tools/figures/` Martin, the other one and the keeper's hand, sculpted as distance fields and built in Blender. After a change:
+  `pip install bpy scikit-image scipy pillow`, then `python tools/figures/build.py stand public/assets/models` (also `row`, `other`, and `hand` with `SIZE=512`).
+  It also leaves its textures and a `.blend` in that folder; only the `.glb` files belong in the game.
 - `docs/` earlier design documents. They were written for the Godot version and describe intent, not the current code.
+
+## Controls
+| | Touch | Keyboard and mouse |
+|---|---|---|
+| Move, look | left stick, drag the right side | WASD, mouse |
+| Use, or hold to work | hand button | E, Enter or Space |
+| Raise or lower the hand lantern | lantern button above it | F |
+| Journal, pause | top right | J, Esc |
+
+The lantern is never lit for the player. When it is dark and it is not in hand, its button breathes.
 
 ## Jump to a scene
 Title screen, Menu, "Open a day". Or by address:

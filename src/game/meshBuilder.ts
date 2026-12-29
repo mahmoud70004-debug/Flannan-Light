@@ -13,6 +13,17 @@ export function wrapDeg(a: number, min = -180, max = 180): number {
   return ((((a - min) % span) + span) % span) + min;
 }
 
+let swellStep = 0;
+
+/**
+ * Two boxes that share a plane flicker against each other. So no two boxes here are quite the size they were
+ * asked to be: each is a hair larger than drawn, by a different hair than its neighbours, and one always wins.
+ */
+export function swell(): number {
+  swellStep = (swellStep + 7) % 23;
+  return 0.0006 + swellStep * 0.0005;
+}
+
 export interface CollisionTri {
   a: THREE.Vector3;
   b: THREE.Vector3;
@@ -141,9 +152,10 @@ export class MeshBuilder {
   }
 
   public box(mat4: THREE.Matrix4, size: THREE.Vector3): void {
-    const hx = size.x * 0.5;
-    const hy = size.y * 0.5;
-    const hz = size.z * 0.5;
+    const s2 = swell() * 0.5;
+    const hx = size.x * 0.5 + s2;
+    const hy = size.y * 0.5 + s2;
+    const hz = size.z * 0.5 + s2;
     const h = [hx, hy, hz];
     const rot = new THREE.Matrix3().setFromMatrix4(mat4);
     for (let axis = 0; axis < 3; axis++) {

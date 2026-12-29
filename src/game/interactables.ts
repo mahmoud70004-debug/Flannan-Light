@@ -30,6 +30,13 @@ export class DoorController {
   private cachedColliderMatrix = new THREE.Matrix4();
   private colliderMatrixDirty = true;
   private doorWidth = 1;
+  /** The pin sits on the face the door opens toward, as a real hinge does, so the leaf swings clear of its frame. */
+  private leafZ = 0;
+
+  /** 0 shut, 1 wide open. */
+  public get openness(): number {
+    return Math.min(1, Math.abs(this.currentDeg / this.openAngleDeg));
+  }
 
   constructor(
     id: string,
@@ -53,14 +60,15 @@ export class DoorController {
     parent.add(this.group);
 
     this.leafMeshGroup = new THREE.Group();
-    this.leafMeshGroup.position.set(0, height * 0.5, 0);
+    this.leafZ = Math.sign(openAngleDeg) * 0.08;
+    this.leafMeshGroup.position.set(0, height * 0.5, -this.leafZ);
     this.group.add(this.leafMeshGroup);
 
     const woodGeoms: THREE.BufferGeometry[] = [];
     const ironGeoms: THREE.BufferGeometry[] = [];
     const pushPart = (size: THREE.Vector3, pos: THREE.Vector3, target: THREE.BufferGeometry[]) => {
       const g = new THREE.BoxGeometry(size.x, size.y, size.z);
-      g.translate(pos.x, pos.y, pos.z);
+      g.translate(pos.x, pos.y, pos.z + this.leafZ);
       target.push(g);
     };
 
@@ -88,7 +96,7 @@ export class DoorController {
     addMerged(woodGeoms, darkWoodMat);
     addMerged(ironGeoms, ironMat);
 
-    const leafOffsetMat = new THREE.Matrix4().makeTranslation(width * 0.5, 0, 0);
+    const leafOffsetMat = new THREE.Matrix4().makeTranslation(width * 0.5, 0, this.leafZ);
     collision.addDynamicBox({
       id: `${id}_leaf`,
       halfExtents: new THREE.Vector3((width - 0.04) * 0.5, (height - 0.04) * 0.5, 0.06),
@@ -104,7 +112,7 @@ export class DoorController {
     });
 
     const leafAnchor = new THREE.Object3D();
-    leafAnchor.position.set(width * 0.5, 0, 0);
+    leafAnchor.position.set(width * 0.5, 0, this.leafZ);
     this.leafMeshGroup.add(leafAnchor);
 
     collision.addInteractable({
@@ -133,7 +141,6 @@ export class DoorController {
     if (animate) {
       this.onToggleCaption?.(value);
       this.closeSoundPending = !value;
-      if (value) void AudioEngine.playAt('door_open', this.worldCentre(), -5, 18);
       this.startDeg = this.currentDeg;
       this.targetDeg = value ? this.openAngleDeg : 0;
       this.animDur = value ? this.openTime : this.closeTime;
@@ -148,7 +155,7 @@ export class DoorController {
 
   public worldCentre(): THREE.Vector3 {
     this.leafMeshGroup.updateWorldMatrix(true, false);
-    return new THREE.Vector3(this.doorWidth * 0.5, 0, 0).applyMatrix4(this.leafMeshGroup.matrixWorld);
+    return new THREE.Vector3(this.doorWidth * 0.5, 0, this.leafZ).applyMatrix4(this.leafMeshGroup.matrixWorld);
   }
 
   public update(delta: number): boolean {
@@ -156,7 +163,7 @@ export class DoorController {
     this.animT = Math.min(1, this.animT + delta / Math.max(this.animDur, 0.01));
     if (this.closeSoundPending && this.animT > 0.82) {
       this.closeSoundPending = false; // the latch lands with the leaf, not with the hand
-      void AudioEngine.playAt('door_close', this.worldCentre(), -4, 18);
+      void AudioEngine.playAt('door_close', this.worldCentre(), -15, 12);
     }
     let k: number;
     if (this.isOpen) {

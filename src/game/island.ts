@@ -1,3 +1,4 @@
+import { cutFootprints } from './terrainCut';
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import type { AtmospherePreset } from './atmosphere';
@@ -74,7 +75,7 @@ export class Island {
     this.collision = collision;
   }
 
-  private assetUrl(path: string): string {
+  public assetUrl(path: string): string {
     const base = import.meta.env.BASE_URL.endsWith('/')
       ? import.meta.env.BASE_URL
       : `${import.meta.env.BASE_URL}/`;
@@ -202,53 +203,10 @@ export class Island {
   }
 
   public cutTerrainAndRegisterCollision(lhMatrixWorld: THREE.Matrix4): void {
-    const hole = Lighthouse.TERRAIN_HOLE;
     const invLh = lhMatrixWorld.clone().invert();
     this.group.updateMatrixWorld(true);
-
     for (const { mesh } of this.terrainMeshes) {
-      const geom = mesh.geometry;
-      const posAttr = geom.getAttribute('position');
-      const idx = geom.getIndex();
-      const count = idx ? idx.count : posAttr.count;
-      const toLocal = invLh.clone().multiply(mesh.matrixWorld);
-      const keep: number[] = [];
-      const v = new THREE.Vector3();
-
-      for (let t = 0; t < count; t += 3) {
-        const i0 = idx ? idx.getX(t) : t;
-        const i1 = idx ? idx.getX(t + 1) : t + 1;
-        const i2 = idx ? idx.getX(t + 2) : t + 2;
-        let minX = Infinity;
-        let maxX = -Infinity;
-        let minZ = Infinity;
-        let maxZ = -Infinity;
-        let maxY = -Infinity;
-        let cx = 0;
-        let cz = 0;
-        for (const vi of [i0, i1, i2]) {
-          v.fromBufferAttribute(posAttr, vi).applyMatrix4(toLocal);
-          if (v.x < minX) minX = v.x;
-          if (v.x > maxX) maxX = v.x;
-          if (v.z < minZ) minZ = v.z;
-          if (v.z > maxZ) maxZ = v.z;
-          if (v.y > maxY) maxY = v.y;
-          cx += v.x / 3;
-          cz += v.z / 3;
-        }
-        const inShedHole =
-          maxX >= hole.x &&
-          minX <= hole.x + hole.w &&
-          maxZ >= hole.z &&
-          minZ <= hole.z + hole.d;
-        const inTowerInterior = Math.hypot(cx, cz) < Lighthouse.R_BASE - 0.18 && maxY < 1.2;
-        const inEntranceApron = Math.abs(cx) < 1.35 && cz > 2.4 && cz < 4.5 && maxY < 1.2;
-        const inBedroomFloor = cx > -1.55 && cx < 1.55 && cz > -6.35 && cz < -2.4 && maxY < 1.2;
-        const inShedFloor = cx > 2.4 && cx < 6.35 && cz > -6.35 && cz < 1.85 && maxY < 1.2;
-        if (inShedHole || inTowerInterior || inEntranceApron || inBedroomFloor || inShedFloor) continue;
-        keep.push(i0, i1, i2);
-      }
-      geom.setIndex(keep);
+      cutFootprints(mesh.geometry, invLh.clone().multiply(mesh.matrixWorld), Lighthouse.footprints(), 1.2);
       this.collision.addMeshTriangles(mesh, mesh.matrixWorld);
     }
   }
@@ -745,7 +703,12 @@ export class Island {
       for (let k = 0; k < posts.length; k++) {
         const p = posts[k];
         const top = lamps[k] ? 1.6 : 1.12;
-        dark.box(new THREE.Matrix4().makeTranslation(p.x, p.y + (top - 1.8) * 0.5, p.z), new THREE.Vector3(0.11, top + 1.8, 0.11));
+        // A lamp stands on its post: the post stops at the cage, it does not run up through the glass.
+        const postTop = lamps[k] ? top - 0.27 : top;
+        dark.box(
+          new THREE.Matrix4().makeTranslation(p.x, p.y + (postTop - 1.8) * 0.5, p.z),
+          new THREE.Vector3(0.11, postTop + 1.8, 0.11),
+        );
         // Heavy post collar flange at deck/step height
         dark.box(new THREE.Matrix4().makeTranslation(p.x, p.y + 0.05, p.z), new THREE.Vector3(0.17, 0.08, 0.17));
         if (lamps[k]) {

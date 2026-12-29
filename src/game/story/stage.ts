@@ -58,7 +58,8 @@ export interface Stage {
 
   /** free = walk and look, look = head only, none = the scene has the camera. */
   controls: 'free' | 'look' | 'none';
-  lantern: 'auto' | 'on' | 'off';
+  /** The hand lantern is the player's to raise and lower; a scene can only take it out of his hand for a while. */
+  lantern: 'free' | 'off';
   /** Multiplies the fog; scenes use it to hide and to reveal. */
   fogScale: number;
   dread: number;
@@ -78,6 +79,7 @@ export interface Stage {
   setMood(name: TimePresetName, seconds: number): void;
   setWeather(fog: number, rain: number, storm: number): void;
   fade(to: number, seconds: number): void;
+  putLanternAway(): void;
   teleport(pos: THREE.Vector3, yaw: number, pitch?: number): void;
   setCarried(obj: THREE.Object3D | null): void;
   save(p: SavedProgress): void;

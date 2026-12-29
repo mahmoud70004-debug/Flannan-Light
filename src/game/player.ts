@@ -1,11 +1,17 @@
 import * as THREE from 'three';
 import type { CollisionWorld, InteractableTarget } from './physics';
+import { StormLantern } from './lantern';
 import { HangingPendulum, type WindState } from './windPhysics';
 
 export const WALK_SPEED = 2.35;
 export const EYE_HEIGHT = 1.6;
 export const REACH = 2.3;
 export const PITCH_LIMIT = (80 * Math.PI) / 180;
+
+/** Where the fist is when the lantern is up, in front of the eye. */
+const HELD = new THREE.Vector3(0.32, -0.115, -0.7);
+
+const LIGHT_FROM_FIST = new THREE.Vector3(-0.09, -0.07, 0.17);
 
 const _origin = new THREE.Vector3();
 const _dir = new THREE.Vector3();
@@ -23,10 +29,14 @@ export class PlayerController {
   public head = new THREE.Group();
   public camera: THREE.PerspectiveCamera;
   public lanternLight!: THREE.PointLight;
-  private flameMat!: THREE.MeshBasicMaterial;
+  /** Hand and lantern together; the lantern swings inside it. */
   private lanternGroup = new THREE.Group();
+  private lantern = new StormLantern();
   private lanternLightAnchor = new THREE.Group();
   private lanternActive = false;
+  private lent = 0;
+  /** 0 hanging at his side, 1 held up. */
+  private raise = 0;
   private lanternT = 0;
   private bobT = 0;
   private bobOffset = 0;
@@ -54,49 +64,54 @@ export class PlayerController {
   }
 
   private buildLantern(): void {
-    this.lanternGroup.position.set(0.34, -0.42, -0.72);
-    this.lanternGroup.scale.setScalar(0.85);
+    this.lanternGroup.position.copy(HELD);
     this.camera.add(this.lanternGroup);
-
-    this.lanternLightAnchor.position.set(0.34, -0.40, -0.72);
     this.camera.add(this.lanternLightAnchor);
-
-    const iron = new THREE.MeshStandardMaterial({ color: new THREE.Color(0.08, 0.08, 0.08), roughness: 0.9 });
-    const glass = new THREE.MeshBasicMaterial({ color: new THREE.Color(1.0, 0.72, 0.36) });
-
-    this.flameMat = glass;
-
-    const addPart = (size: [number, number, number], pos: [number, number, number], mat: THREE.Material) => {
-      const m = new THREE.Mesh(new THREE.BoxGeometry(size[0], size[1], size[2]), mat);
-      m.position.set(pos[0], pos[1], pos[2]);
-      this.lanternGroup.add(m);
-    };
-
-    addPart([0.09, 0.012, 0.09], [0, 0.075, 0], iron);
-    addPart([0.1, 0.018, 0.1], [0, -0.07, 0], iron);
-    addPart([0.06, 0.12, 0.06], [0, 0, 0], glass);
-    addPart([0.01, 0.05, 0.01], [0, 0.105, 0], iron);
-    for (const cx of [-0.034, 0.034]) {
-      for (const cz of [-0.034, 0.034]) {
-        addPart([0.008, 0.13, 0.008], [cx, 0, cz], iron);
-      }
-    }
+    this.lantern.group.scale.setScalar(0.92);
+    this.lanternGroup.add(this.lantern.group);
 
     // Keep PointLight permanently visible and toggle intensity only to prevent GLSL shader recompiles
     this.lanternLight = new THREE.PointLight(0xffa448, 0, 8.5, 1.35);
     this.lanternLight.visible = true;
     this.lanternLightAnchor.add(this.lanternLight);
-    this.setLantern(false);
+    this.lanternGroup.visible = false;
+  }
+
+  /** His own hand, closed on the bail. */
+  public giveHand(hand: THREE.Object3D): void {
+    hand.traverse((o) => {
+      const m = o as THREE.Mesh;
+      if (!m.isMesh) return;
+      const mat = m.material as THREE.MeshStandardMaterial;
+      mat.metalness = 0;
+      // The flame burns a hand's breadth away: at full strength it would bleach the glove white
+      mat.color.setScalar(0.27);
+      m.frustumCulled = false;
+    });
+    this.lanternGroup.add(hand);
   }
 
   public setLantern(on: boolean): void {
     this.lanternActive = on;
-    this.lanternGroup.visible = on;
-    this.lanternLight.intensity = on ? 5.8 : 0;
+  }
+
+  /**
+   * Hangs the lantern's light on something else, such as the lamp in a boat, while the lantern itself is put away.
+   * One light more in the scene would cost every surface on the island.
+   */
+  public lendLight(to: THREE.Object3D | null, y = 0, strength = 0): void {
+    (to ?? this.lanternLightAnchor).add(this.lanternLight);
+    this.lanternLight.position.set(0, y, 0);
+    this.lent = to ? strength : 0;
   }
 
   public lanternOn(): boolean {
     return this.lanternActive;
+  }
+
+  /** True while there is any light to place, on the way up and on the way down. */
+  public lanternShown(): boolean {
+    return this.lanternGroup.visible;
   }
 
   public setPitch(p: number): void {
@@ -133,12 +148,18 @@ export class PlayerController {
       this.camera.fov = THREE.MathUtils.damp(this.camera.fov, this.fov, 4.5, delta);
       this.camera.updateProjectionMatrix();
     }
-    if (this.lanternActive) {
+    this.raise = THREE.MathUtils.damp(this.raise, this.lanternActive ? 1 : 0, this.lanternActive ? 7 : 11, delta);
+    const shown = this.raise > 0.02;
+    this.lanternGroup.visible = shown;
+    if (!shown) this.lanternLight.intensity = this.lent * (1 + 0.06 * Math.sin(this.swayT * 11) + 0.05 * Math.sin(this.swayT * 17.3));
+    else {
       this.lanternT += delta;
       this.lanternLight.intensity =
-        5.8 * this.flame * (1.0 + 0.06 * Math.sin(this.lanternT * 8.0) + 0.04 * Math.sin(this.lanternT * 21.0 + 1.3));
-      this.lanternGroup.position.y = -0.42 + Math.sin(this.lanternT * 2.1) * 0.006;
-      this.lanternLightAnchor.position.set(this.lanternGroup.position.x, this.lanternGroup.position.y + 0.02, -0.72);
+        5.8 * this.flame * this.raise * this.raise * (1.0 + 0.06 * Math.sin(this.lanternT * 8.0) + 0.04 * Math.sin(this.lanternT * 21.0 + 1.3));
+      this.lanternGroup.position.y = HELD.y - (1 - this.raise) * 0.6 + Math.sin(this.lanternT * 2.1) * 0.006;
+      this.lanternLight.position.set(0, 0, 0);
+      // A little nearer the eye than the flame, or it would only ever light the far side of the hand
+      this.lanternLightAnchor.position.copy(this.lanternGroup.position).add(LIGHT_FROM_FIST);
 
       const yawRate = (this.yaw - this.prevYaw) / Math.max(delta, 0.001);
       const impulseX = -moveInput.x * 2.4 + yawRate * 0.12;
@@ -154,8 +175,8 @@ export class PlayerController {
       }
 
       this.lanternPendulum.update(delta, windForceX, windForceZ, impulseX, impulseZ);
-      this.lanternGroup.quaternion.copy(this.lanternPendulum.getQuat());
-      this.flameMat.color.setRGB(1.0, 0.72, 0.36).multiplyScalar(0.1 + 0.9 * this.flame);
+      this.lantern.group.quaternion.copy(this.lanternPendulum.getQuat());
+      this.lantern.burn(this.flame, this.lanternT);
     }
     this.prevYaw = this.yaw;
 
@@ -185,7 +206,7 @@ export class PlayerController {
           this.onStep?.();
         }
         this.bobOffset += (targetBob - this.bobOffset) * Math.min(1, delta * 12);
-        this.lanternGroup.position.x = 0.34 + Math.cos(this.bobT * 0.5) * 0.009;
+        this.lanternGroup.position.x = HELD.x + Math.cos(this.bobT * 0.5) * 0.009;
       } else {
         this.bobOffset *= Math.max(0, 1 - delta * 8);
       }

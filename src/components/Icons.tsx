@@ -114,6 +114,16 @@ export const IconHand: React.FC<IconProps> = ({ className = 'w-5 h-5' }) => (
   </svg>
 );
 
+export const IconLantern: React.FC<IconProps & { lit?: boolean }> = ({ className = 'w-5 h-5', lit = false }) => (
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinecap="square" strokeLinejoin="miter" className={className} aria-hidden="true">
+    <path d="M8.5 7a3.5 3.5 0 0 1 7 0" />
+    <path d="M7.5 8.5h9" />
+    <path d="M8.5 8.5v10M15.5 8.5v10" />
+    <path d="M6.5 20h11v-1.5h-11z" />
+    <path d="M12 11.2c1.5 1.7 1.9 2.5 1.9 3.4a1.9 1.9 0 0 1-3.8 0c0-.9.4-1.7 1.9-3.4z" fill={lit ? 'currentColor' : 'none'} />
+  </svg>
+);
+
 export const IconBeacon: React.FC<IconProps> = ({ className = 'w-3.5 h-3.5' }) => (
   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="square" strokeLinejoin="miter" className={className} aria-hidden="true">
     <path d="M9 20l1.5-10h3L15 20H9z" />

@@ -1,5 +1,7 @@
 import * as THREE from 'three';
+import { LOCK, oarAngles, strokeAt } from './oars';
 import * as BufferGeometryUtils from 'three/addons/utils/BufferGeometryUtils.js';
+import { StormLantern } from '../lantern';
 import { Lighthouse } from '../lighthouse';
 import { MeshBuilder, basisLookingAt } from '../meshBuilder';
 import { Tex } from '../tex';
@@ -101,6 +103,7 @@ export function buildBoat(): THREE.Group {
     box(1.5, 0.05, 0.26, 0, 0.34, 0.1), // thwart
     box(1.0, 0.05, 0.24, 0, 0.4, -1.25),
     box(0.9, 0.03, 2.6, 0, -0.03, 0.1),
+    box(0.86, 0.09, 0.05, 0, 0.03, 0.9), // the stretcher his boots push against
   ];
   for (const side of [-1, 1]) {
     for (let i = 0; i < st.length - 1; i++) {
@@ -113,31 +116,73 @@ export function buildBoat(): THREE.Group {
       r.applyMatrix4(m);
       parts.push(r);
     }
-    parts.push(box(0.05, 0.12, 0.05, side * 0.8, 0.56, -0.3));
+    // Thole pins, one either side of the oar
+    for (const dz of [-0.045, 0.045]) parts.push(box(0.03, 0.17, 0.03, side * LOCK.x, 0.58, LOCK.z + dz));
+    parts.push(box(0.08, 0.05, 0.22, side * LOCK.x, 0.525, LOCK.z));
   }
   g.add(merge(parts, dark));
   const oars = new THREE.Group();
   oars.name = 'oars';
   for (const side of [-1, 1]) {
     const o = new THREE.Group();
-    o.position.set(side * 0.8, 0.6, -0.3);
-    const m = merge([cyl(0.022, 0.026, 2.5, side * 0.62, 0, 0, 0, Math.PI / 2, 6), box(0.5, 0.015, 0.14, side * 2.0, 0, 0)], wood);
+    o.position.set(side * LOCK.x, LOCK.y, LOCK.z);
+    const m = merge(
+      [
+        cyl(0.026, 0.026, 2.1, side * 0.86, 0, 0, 0, Math.PI / 2, 8),
+        cyl(0.02, 0.02, 0.26, side * -0.55, 0, 0, 0, Math.PI / 2, 8),
+        box(0.56, 0.15, 0.016, side * 2.08, 0, 0),
+      ],
+      wood,
+    );
     o.add(m);
     o.userData.side = side;
     oars.add(o);
   }
   g.add(oars);
+
+  // A storm lantern on an iron staff: the only light on the water
+  const iron = new THREE.MeshStandardMaterial({ color: 0x15161a, roughness: 0.55, metalness: 0.4 });
+  const staff = V(-0.7, 0, 0.82);
+  g.add(
+    merge(
+      [
+        cyl(0.011, 0.013, 1.05, staff.x, 0.9, staff.z, 0, 0, 6),
+        cyl(0.008, 0.008, 0.3, staff.x + 0.14, 1.42, staff.z, 0, Math.PI / 2, 6),
+      ],
+      iron,
+    ),
+  );
+  const lantern = new StormLantern();
+  const lamp = lantern.group;
+  lamp.name = 'lamp';
+  lamp.userData.lantern = lantern;
+  lamp.scale.setScalar(1.1);
+  lamp.position.set(staff.x + 0.28, 1.415, staff.z);
+  g.add(lamp);
   return g;
+}
+
+/** The boat's lantern: lit or not, always hanging plumb while the boat rolls under it. */
+export function hangLamp(boat: THREE.Group, t: number, lit: boolean): void {
+  const lamp = boat.getObjectByName('lamp');
+  if (!lamp) return;
+  lamp.rotation.x = -boat.rotation.x + Math.sin(t * 2.3) * 0.05;
+  lamp.rotation.z = -boat.rotation.z * 1.4 + Math.sin(t * 1.9 + 1) * 0.06;
+  (lamp.userData.lantern as StormLantern).burn(lit ? 1 : 0, t);
 }
 
 export function rowOars(boat: THREE.Group, t: number, moving = true): void {
   const oars = boat.getObjectByName('oars');
   if (!oars) return;
-  const ph = (t / 2.35) * Math.PI * 2;
+  const stroke = strokeAt(t);
   for (const o of oars.children) {
     const side = o.userData.side as number;
-    o.rotation.y = moving ? side * Math.sin(ph) * 0.5 : side * 0.9;
-    o.rotation.z = side * (moving ? -0.2 - Math.cos(ph) * 0.12 : -0.04);
+    if (moving) {
+      oarAngles(side, stroke, o.rotation);
+      // The blade bites upright and comes back flat over the water
+      const flat = THREE.MathUtils.smoothstep(-Math.sin(stroke), 0.05, 0.5);
+      o.children[0].rotation.x = side * flat * 1.35;
+    } else o.rotation.set(0, side * 0.9, side * -0.04);
   }
 }
 

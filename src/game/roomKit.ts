@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { swell } from './meshBuilder';
 import * as BufferGeometryUtils from 'three/addons/utils/BufferGeometryUtils.js';
 import { Tex } from './tex';
 import type { CollisionWorld } from './physics';
@@ -79,7 +80,8 @@ export class RoomKit {
     layer = 2,
     rotMat?: THREE.Matrix4,
   ): void {
-    const g = new THREE.BoxGeometry(size.x, size.y, size.z);
+    const s = swell();
+    const g = new THREE.BoxGeometry(size.x + s, size.y + s, size.z + s);
     const m = rotMat ? rotMat.clone() : new THREE.Matrix4();
     m.setPosition(pos);
     this.batch(g, m, mat, layer);
@@ -110,7 +112,8 @@ export class RoomKit {
   ): void {
     const m = rotMat ? rotMat.clone() : new THREE.Matrix4();
     m.setPosition(pos);
-    const g = new THREE.BoxGeometry(size.x, size.y, size.z);
+    const s = swell();
+    const g = new THREE.BoxGeometry(size.x + s, size.y + s, size.z + s);
     this.batch(g, m, mat, layer);
     g.dispose();
 

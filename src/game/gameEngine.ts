@@ -12,6 +12,7 @@ import { StFlannanChapel } from './chapel';
 import { GullSpawner } from './gulls';
 import type { SubtitleCue } from './interactables';
 import { Island, SEA_Y } from './island';
+import { removeLightWalls } from './lightWalls';
 import { Lighthouse } from './lighthouse';
 import { MeshBuilder } from './meshBuilder';
 import { paletteName } from './palettes';
@@ -20,6 +21,8 @@ import { PlayerController } from './player';
 import { detectSoftwareGl, PostProcessPipeline } from './postProcess';
 import type { GameSettings } from './settings';
 import { StormDebris } from './stormDebris';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { loadFigures } from './story/figures';
 import { Director } from './story/director';
 import { LAST_DAY } from './story/script';
 import type { CardView, PageView, SavedProgress, SignalView, Stage } from './story/stage';
@@ -82,6 +85,8 @@ export interface HudSnapshot {
   remaining: string[];
   prompt: string;
   canInteract: boolean;
+  /** The hand lantern: needed means it is dark and he has not lit it. Null while a scene has his hands. */
+  lantern: 'lit' | 'needed' | 'out' | null;
   /** 0..1 while work is being held, otherwise null. */
   hold: number | null;
   holdCycle: number;
@@ -132,10 +137,12 @@ export class FlannanGameEngine implements Stage {
   private stormDay = 0.45;
   private indoors = false;
   private undergroundBlend = 0;
+  private dark = false;
 
   // --- what the story controls (see Stage) ---
   public controls: Stage['controls'] = 'none';
-  public lantern: Stage['lantern'] = 'auto';
+  public lantern: Stage['lantern'] = 'free';
+  private lanternWanted = false;
   public fogScale = 1;
   public dread = 0;
   public eyelids = 0;
@@ -272,6 +279,20 @@ export class FlannanGameEngine implements Stage {
     this.fadeState = { opacity: to, seconds };
   }
 
+  public putLanternAway(): void {
+    this.lanternWanted = false;
+  }
+
+  private canUseLantern(): boolean {
+    return this.controls === 'free' && this.lantern === 'free' && !this.player.eye && !this.page && !this.signal;
+  }
+
+  /** The player's own switch. Nothing else ever lights the hand lantern. */
+  public toggleLantern(): void {
+    if (this.paused || !this.canUseLantern()) return;
+    this.lanternWanted = !this.lanternWanted;
+  }
+
   public teleport(pos: THREE.Vector3, yaw: number, pitch = 0): void {
     this.player.position.copy(pos);
     this.player.velocity.set(0, 0, 0);
@@ -332,7 +353,6 @@ export class FlannanGameEngine implements Stage {
       'step_bare1',
       'step_bare2',
       'step_bare3',
-      'door_open',
       'door_close',
       'rag',
       'oil',
@@ -351,6 +371,16 @@ export class FlannanGameEngine implements Stage {
       'gull3',
     ]);
 
+    // The figures come down the wire beside the island, so that they add nothing to the wait.
+    const url = (path: string) => this.island.assetUrl(path);
+    const missing = (e: unknown) => {
+      console.error('A sculpted model could not be loaded', e);
+      return null;
+    };
+    const people = Promise.all([
+      loadFigures(url).catch(missing),
+      new GLTFLoader().loadAsync(url('assets/models/hand.glb')).catch(missing),
+    ]);
     await this.island.load();
     if (this.disposed) return;
 
@@ -406,6 +436,9 @@ export class FlannanGameEngine implements Stage {
       this.director?.footfall();
     };
     void this.weather.start();
+    const [, hand] = await people;
+    if (hand) this.player.giveHand(hand.scene);
+    if (this.disposed) return;
     this.director = new Director(this);
 
     this.applySettings(this.settings);
@@ -429,6 +462,12 @@ export class FlannanGameEngine implements Stage {
 
     // Every light, figure and paper is in the scene by now: compile once, behind the black.
     this.renderer.compile(this.scene, this.player.camera);
+    // Textures too, or the first sight of a figure would cost a stumble at exactly the wrong moment.
+    this.scene.traverse((o) => {
+      const mat = (o as THREE.Mesh).material as THREE.MeshStandardMaterial | undefined;
+      if (!mat || Array.isArray(mat)) return;
+      for (const t of [mat.map, mat.normalMap, mat.roughnessMap]) if (t?.image) this.renderer.initTexture(t);
+    });
     this.ready = true;
     this.emitHud(null);
     this.lastTime = performance.now();
@@ -712,6 +751,10 @@ export class FlannanGameEngine implements Stage {
     const windState = this.wind.update(delta);
     this.player.physicsEnabled = this.controls === 'free' && !this.player.eye && delta > 0;
     this.player.update(delta, this.holding ? this.still : this.moveInput, this.collision, windState, indoors);
+    if (this.player.lanternShown()) {
+      this.player.head.updateMatrixWorld(true);
+      this.lighthouse.keepLightInside(this.player.head.position, this.player.lanternLight);
+    }
     this.lighthouse.setViewer(this.player.head.position);
     this.lighthouse.update(delta, windState);
     this.stormDebris.update(delta, windState);
@@ -732,11 +775,11 @@ export class FlannanGameEngine implements Stage {
     (this.scene.fog as THREE.FogExp2).density = density;
     this.island.setSeaFogDensity(density);
 
-    const wantLantern =
-      this.lantern === 'on' || (this.lantern === 'auto' && !this.player.eye && (p.darkness > 0.42 || underground));
-    if (wantLantern !== this.player.lanternOn()) {
-      this.player.setLantern(wantLantern);
-      if (this.elapsed > 2) void AudioEngine.play('rag', -16);
+    this.dark = p.darkness > 0.42 || underground;
+    const holdLantern = this.lanternWanted && this.lantern === 'free' && !this.player.eye;
+    if (holdLantern !== this.player.lanternOn()) {
+      this.player.setLantern(holdLantern);
+      void AudioEngine.play('rag', -16);
     }
 
     this.island.updateFrame(this.elapsed, this.player.head.position, this.lighthouse.lanternWorld());
@@ -794,6 +837,7 @@ export class FlannanGameEngine implements Stage {
       remaining: this.director?.remaining() ?? [],
       prompt,
       canInteract: target !== null || this.capture !== null,
+      lantern: !this.canUseLantern() ? null : this.lanternWanted ? 'lit' : this.dark ? 'needed' : 'out',
       hold: held ? Math.round((this.mustRelease ? 1 : held.p) * 50) / 50 : null,
       holdCycle: held?.cycle ?? 0,
       holdCycles: step?.cycles ?? 1,
@@ -827,6 +871,7 @@ export class FlannanGameEngine implements Stage {
     this.weather.dispose();
     this.gulls?.dispose();
     this.director?.dispose();
+    removeLightWalls();
     AudioEngine.resume();
     AudioEngine.stopAllLoops();
     this.scene.traverse((o) => (o as THREE.Mesh).geometry?.dispose?.());

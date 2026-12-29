@@ -10,6 +10,7 @@ import {
   IconFullscreenExit,
   IconHand,
   IconJournal,
+  IconLantern,
   IconMenu,
   IconPlay,
   IconSettings,
@@ -48,6 +49,7 @@ const EMPTY_HUD: HudSnapshot = {
   remaining: [],
   prompt: '',
   canInteract: false,
+  lantern: null,
   hold: null,
   holdCycle: 0,
   holdCycles: 1,
@@ -76,7 +78,11 @@ function getControlGeometry(vw: number, vh: number) {
   const stickBaseY = Math.max(stickRadius + 16, vh - stickRadius - padBottom);
   const btnX = Math.min(vw - buttonRadius - padX, Math.max(vw - 140, vw * 0.85));
   const btnY = Math.max(buttonRadius + 16, vh - buttonRadius - padBottom - 4);
-  return { stickRadius, knobRadius, buttonRadius, stickBaseX, stickBaseY, btnX, btnY, vw, vh };
+  // The lantern sits just above the hand, close enough for the same thumb
+  const lampRadius = Math.max(28, Math.round(buttonRadius * 0.7));
+  const lampX = btnX + buttonRadius - lampRadius;
+  const lampY = btnY - buttonRadius - lampRadius - 18;
+  return { stickRadius, knobRadius, buttonRadius, stickBaseX, stickBaseY, btnX, btnY, lampRadius, lampX, lampY, vw, vh };
 }
 
 export const GameView: React.FC<GameViewProps> = ({
@@ -259,6 +265,7 @@ export const GameView: React.FC<GameViewProps> = ({
       if (!e.repeat && ['KeyE', 'Enter', 'Space'].includes(e.code)) {
         engine.interactPressed();
       }
+      if (!e.repeat && e.code === 'KeyF') engine.toggleLantern();
       keysRef.current.add(e.code);
       syncKeyboardMove();
     };
@@ -363,6 +370,11 @@ export const GameView: React.FC<GameViewProps> = ({
       usePointerRef.current = e.pointerId;
       engineRef.current?.interactPressed();
       safeCapturePointer(e.currentTarget as HTMLDivElement, e.pointerId);
+      return;
+    }
+
+    if (showTouchControls && hud.lantern && Math.hypot(x - geom.lampX, y - geom.lampY) <= geom.lampRadius + 9) {
+      engineRef.current?.toggleLantern();
       return;
     }
 
@@ -593,7 +605,34 @@ export const GameView: React.FC<GameViewProps> = ({
           >
             <IconHand className="w-6 h-6" />
           </div>
+          {hud.lantern && (
+            <div
+              className={`pointer-events-none absolute rounded-full border flex items-center justify-center z-20 transition-colors ${
+                hud.lantern === 'lit'
+                  ? 'border-white/80 bg-white/20 text-white'
+                  : hud.lantern === 'needed'
+                    ? 'lantern-needed bg-black/30 text-white/90'
+                    : 'border-white/20 bg-black/15 text-white/40'
+              }`}
+              style={{
+                width: geom.lampRadius * 2,
+                height: geom.lampRadius * 2,
+                left: geom.lampX - geom.lampRadius,
+                top: geom.lampY - geom.lampRadius,
+              }}
+            >
+              <IconLantern className="w-6 h-6" lit={hud.lantern === 'lit'} />
+            </div>
+          )}
         </>
+      )}
+
+      {/* With a keyboard, the lantern key is shown only when he needs it */}
+      {!showTouchControls && hud.lantern === 'needed' && !paused && !overlayText && !hud.scope && !hud.letterbox && (
+        <div className="pointer-events-none absolute right-8 bottom-8 z-20 inline-flex items-center gap-2 text-[13px] font-mono-tabular text-white/75">
+          <span className="lantern-needed text-[11px] px-1.5 py-0.5 border bg-black/40 text-white/90">F</span>
+          <span>Light the lantern</span>
+        </div>
       )}
 
       {/* Prompt */}

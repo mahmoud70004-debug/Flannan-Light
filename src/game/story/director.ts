@@ -1,10 +1,12 @@
 import * as THREE from 'three';
 import { AudioEngine, type PlayingSound } from '../audio';
+import { FLAME_DROP } from '../lantern';
 import { Lighthouse } from '../lighthouse';
 import { MeshBuilder } from '../meshBuilder';
 import type { HoldStep, InteractableTarget } from '../physics';
+import { strokeAt } from './oars';
 import { MartinFigure, PresenceFigure, type Figure } from './figures';
-import { buildBoat, rowOars, StoryProps } from './props';
+import { buildBoat, hangLamp, rowOars, StoryProps } from './props';
 import { SceneRunner, type Scene } from './runner';
 import { DAYS, DOCS, LAST_DAY, TASK_TITLES, THOUGHTS, voiceLine, type DayScript, type TaskId, type VoiceId } from './script';
 import type { SavedProgress, Stage } from './stage';
@@ -284,6 +286,7 @@ export class Director {
     this.martin.rowing = true;
     this.martin.root.visible = true;
     this.martin.headSpeed = 2;
+    st.player.lendLight(this.boat.getObjectByName('lamp') ?? null, -FLAME_DROP, 2.3);
     let t = 0;
     let last = st.elapsed;
     const place = () => {
@@ -294,18 +297,15 @@ export class Director {
       const eased = k * (1.12 - 0.12 * k);
       const pos = from.clone().lerp(dock, Math.min(1, eased));
       this.setBoat(pos, st.island.spawnYaw());
-      const e = V(0.06, 1.12, 1.42);
+      const e = V(0.05, 1.14, 1.5);
       st.player.eye = this.boat.localToWorld(e);
-      const seat = this.boat.localToWorld(V(-0.05, 0.36, 0.1));
-      this.martin.root.position.copy(seat);
-      this.martin.root.rotation.y = this.boat.rotation.y;
-      this.martin.root.rotation.z = this.boat.rotation.z;
+      this.martin.sitIn(this.boat, strokeAt(st.elapsed));
       if (st.elapsed % 9 < 5.5) this.martin.lookToward(st.player.eye);
       else this.martin.lookAhead();
     };
     place();
     st.player.yaw = st.island.spawnYaw() - 0.06;
-    st.player.setPitch(0.045);
+    st.player.setPitch(-0.03);
     this.scenes.run(this.keepDoing(place), 'boat');
     void this.loopAt('oars', 'oars', this.boat.position, -9, 4);
     yield 1.4;
@@ -333,6 +333,7 @@ export class Director {
     this.endLoop('oars', 0.6);
     st.skippable = null;
     st.player.eye = null;
+    st.player.lendLight(null);
     st.player.sway = 0;
     st.player.fov = st.player.baseFov;
     st.letterbox = false;
@@ -390,7 +391,7 @@ export class Director {
     this.martin.headSpeed = 3;
     this.other.hide();
     this.other.mat.emissiveIntensity = 0;
-    this.other.mat.color.setHex(0xb4babd);
+    this.other.mat.color.setHex(0xffffff);
     this.mooredBoat(false);
     this.carrying = null;
     st.setCarried(null);
@@ -427,7 +428,8 @@ export class Director {
     st.eyelids = 0;
     st.dread = 0;
     st.fogScale = 1;
-    st.lantern = 'auto';
+    st.lantern = 'free';
+    st.putLanternAway();
     st.weather.hush = 0;
     st.player.flame = 1;
     st.player.eye = null;
@@ -508,8 +510,7 @@ export class Director {
       const t = st.elapsed - t0;
       const pos = start.clone().addScaledVector(sea, t * 0.95);
       this.setBoat(pos, st.island.spawnYaw() + Math.PI);
-      this.martin.root.position.copy(this.boat.localToWorld(V(0, 0.36, 0.1)));
-      this.martin.root.rotation.y = this.boat.rotation.y;
+      this.martin.sitIn(this.boat, strokeAt(st.elapsed));
       this.martin.lookToward(this.eye());
       const snd = this.loops.get('oars');
       snd?.setPosition?.(this.boat.position);
@@ -1070,7 +1071,7 @@ export class Director {
     st.scope = false;
     this.other.hide();
     this.other.root.scale.setScalar(1);
-    this.other.mat.color.setHex(0xb4babd);
+    this.other.mat.color.setHex(0xffffff);
     shipMat.opacity = 0;
     pl.eye = null;
     pl.sway = 0;
@@ -1174,7 +1175,7 @@ export class Director {
     mat.opacity = 0;
     st.signal = null;
     st.capture = null;
-    st.lantern = 'auto';
+    st.lantern = 'free';
     st.player.fov = st.player.baseFov;
     st.player.sway = 0;
     st.controls = 'free';
@@ -1376,10 +1377,7 @@ export class Director {
     st.dread = 0.45;
     yield 4.4;
     yield* this.getUp();
-    this.sfx('rag', this.eye(), -12);
-    st.lantern = 'on';
-    st.player.flame = 0;
-    this.scenes.run(this.flameTo(1, 1.4), 'flame');
+    st.lantern = 'free'; // it hangs by the bed; lighting it is up to him
     this.relighting = true;
     st.objective = TASK_TITLES.relight;
     this.scenes.run(this.circling(), 'circling');
@@ -1388,7 +1386,7 @@ export class Director {
     yield () => this.local().y > 6.2;
     this.scenes.stop('circling');
     lh.entranceDoor.setOpen(true, true);
-    this.sfx('door_open', door, 6, 60, 6);
+    this.sfx('creak1', door, 4, 60, 6);
     st.dread = 0.75;
     st.weather.hush = 1;
     this.props.addPrints([V(0, FLOOR, 2.9), V(0.05, FLOOR, 1.2), V(0.02, FLOOR, -0.9), V(0, FLOOR, -2.6), V(-0.1, FLOOR, -3.4), V(-0.22, FLOOR, -4.7)]);
@@ -1458,9 +1456,7 @@ export class Director {
     st.dread = 0.5;
     yield 1.6;
     yield* this.getUp();
-    st.lantern = 'on';
-    st.player.flame = 0;
-    this.scenes.run(this.flameTo(1, 1.4), 'flame');
+    st.lantern = 'free';
     st.objective = TASK_TITLES.investigate;
 
     yield () => this.local().y > 5.6;
@@ -1821,20 +1817,23 @@ export class Director {
     yield* this.flameTo(0.16, 1.2);
     lh.setSconces(0);
     this.other.place(spot, this.eye());
-    this.other.mat.color.setHex(0xb4babd);
+    this.other.mat.color.setHex(0xffffff);
     this.other.headSpeed = 30;
-    // It waits in the archway, on the only way out, until he turns round.
+    // It waits in the archway, on the only way out, until he turns round with a light in his hand.
     yield () => {
       this.other.faceTo(this.eye());
       this.other.lookToward(this.eye());
-      return this.seesFigure(this.other, 24, 9);
+      return st.player.lanternOn() && this.seesFigure(this.other, 24, 9);
     };
     yield 0.35;
     const t0 = st.elapsed;
-    while (st.elapsed - t0 < 0.95) {
-      const f = 0.1 + 0.26 * Math.abs(Math.sin(st.elapsed * 23));
+    // The flame gutters, and there may be something there. It flares once, and there is. Then it goes out.
+    while (st.elapsed - t0 < 1.25) {
+      const t = st.elapsed - t0;
+      const flare = THREE.MathUtils.smoothstep(t, 0.72, 0.82) * (1 - THREE.MathUtils.smoothstep(t, 1.1, 1.25));
+      const f = 0.1 + 0.24 * Math.abs(Math.sin(st.elapsed * 23)) + 1.1 * flare;
       st.player.flame = f;
-      this.other.mat.emissiveIntensity = 0.12 * f;
+      this.other.mat.emissiveIntensity = 0.08 + 0.4 * f;
       this.other.lookToward(this.eye());
       yield 0;
     }
@@ -1874,7 +1873,7 @@ export class Director {
     st.dread = 0.5;
     this.echoSteps = true;
     yield () => this.local().y < 12.6;
-    this.other.mat.color.setHex(0x2c3134); // grey against the wall, no more than a shape
+    this.other.mat.color.setHex(0x7c858a); // grey against the wall, no more than a shape
     let shown = false;
     while (this.local().y > 2.4) {
       const l = this.local();
@@ -2044,7 +2043,10 @@ export class Director {
     this.martin.update(dt);
     this.other.update(dt);
     this.props.update(dt, this.st.elapsed);
-    if (this.boat.visible) rowOars(this.boat, this.st.elapsed, this.boatRowing);
+    if (this.boat.visible) {
+      rowOars(this.boat, this.st.elapsed, this.boatRowing);
+      hangLamp(this.boat, this.st.elapsed, this.boatRowing);
+    }
     for (const v of this.voices) {
       const p = v.at();
       if (p) v.snd.setPosition?.(p);

@@ -1,25 +1,8 @@
 import * as THREE from 'three';
-import { Tex } from '../tex';
-
-/** A limb: a tapered rod from a to b. */
-function limb(a: THREE.Vector3, b: THREE.Vector3, r0: number, r1: number, mat: THREE.Material, seg = 7): THREE.Mesh {
-  const d = new THREE.Vector3().subVectors(b, a);
-  const g = new THREE.CylinderGeometry(r1, r0, d.length(), seg, 1);
-  const m = new THREE.Mesh(g, mat);
-  m.position.copy(a).addScaledVector(d, 0.5);
-  m.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), d.normalize());
-  m.castShadow = true;
-  return m;
-}
-
-function blob(r: number, sx: number, sy: number, sz: number, mat: THREE.Material, seg = 10): THREE.Mesh {
-  const m = new THREE.Mesh(new THREE.SphereGeometry(r, seg, Math.max(6, seg - 2)), mat);
-  m.scale.set(sx, sy, sz);
-  m.castShadow = true;
-  return m;
-}
-
-const V = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z);
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { clone as cloneSkinned } from 'three/addons/utils/SkeletonUtils.js';
+import { GRIP, SEAT, oarPoint } from './oars';
+import { Rig } from './rig';
 
 /** Shared base: something that stands in the scene, faces +Z, and can be shown, hidden and faced. */
 export abstract class Figure {
@@ -87,223 +70,200 @@ export abstract class Figure {
   protected abstract pose(): void;
 }
 
-/** Martin: heavy oilskin coat, peaked cap pulled low, grey beard. His eyes never quite show. */
-export class MartinFigure extends Figure {
-  public rowing = false;
-  public walking = false;
-  private torso = new THREE.Group();
-  private arms: THREE.Group[] = [];
-  private legs: THREE.Group[] = [];
+let models: { stand: THREE.Object3D; row: THREE.Object3D; other: THREE.Object3D } | null = null;
 
-  constructor() {
-    super();
-    // Oilskin: near black, with a wet edge to it
-    const coat = new THREE.MeshStandardMaterial({ color: 0x24282c, roughness: 0.42, metalness: 0.05 });
-    const glove = new THREE.MeshStandardMaterial({ color: 0x16181a, roughness: 0.8 });
-    const dark = Tex.material(Tex.rough(), 'rough', 1.1, 0.28, 1.0);
-    const skin = new THREE.MeshStandardMaterial({ color: 0x74787b, roughness: 0.9 });
-    const beard = Tex.material(Tex.burlap(), 'burlap', 0.16, 0.85, 1.6);
-    const shade = new THREE.MeshBasicMaterial({ color: 0x050607 });
-    const buttons = new THREE.MeshStandardMaterial({ color: 0x5b6166, roughness: 0.5 });
-
-    this.root.add(this.torso);
-    // Coat: skirt, chest, shoulders, turned-up collar
-    const skirt = new THREE.Mesh(new THREE.CylinderGeometry(0.21, 0.31, 0.72, 10), coat);
-    skirt.position.y = 0.68;
-    const chest = new THREE.Mesh(new THREE.CylinderGeometry(0.235, 0.215, 0.5, 10), coat);
-    chest.position.y = 1.24;
-    chest.scale.z = 0.78;
-    skirt.scale.z = 0.85;
-    const shoulders = blob(0.25, 1.05, 0.42, 0.74, coat);
-    shoulders.position.y = 1.47;
-    const collar = new THREE.Mesh(new THREE.CylinderGeometry(0.15, 0.13, 0.14, 10, 1, true), coat);
-    (collar.material as THREE.Material).side = THREE.DoubleSide;
-    collar.position.y = 1.56;
-    this.torso.add(skirt, chest, shoulders, collar);
-    for (let i = 0; i < 4; i++) {
-      const b = blob(0.014, 1, 1, 0.5, buttons, 6);
-      b.position.set(0.05, 0.85 + i * 0.17, 0.19 + (i < 1 ? 0.03 : 0));
-      this.torso.add(b);
-    }
-
-    // Head
-    this.head.position.y = 1.68;
-    const skull = blob(0.112, 0.9, 1.16, 1.0, skin, 12);
-    const nose = new THREE.Mesh(new THREE.ConeGeometry(0.021, 0.062, 5), skin);
-    nose.position.set(0, -0.004, 0.116);
-    nose.rotation.x = 0.28;
-    const b1 = blob(0.09, 0.98, 1.0, 0.72, beard, 9);
-    b1.position.set(0, -0.092, 0.052);
-    const tache = blob(0.045, 1.35, 0.42, 0.6, beard, 8);
-    tache.position.set(0, -0.042, 0.108);
-    this.head.add(skull, nose, b1, tache);
-    for (const s of [-1, 1]) {
-      const socket = blob(0.026, 1.15, 0.8, 0.5, shade, 7);
-      socket.position.set(s * 0.039, 0.024, 0.092);
-      const ear = blob(0.026, 0.5, 1.1, 0.8, skin, 6);
-      ear.position.set(s * 0.101, 0.0, 0.0);
-      this.head.add(socket, ear);
-    }
-    const capBand = new THREE.Mesh(new THREE.CylinderGeometry(0.114, 0.112, 0.055, 12), dark);
-    capBand.position.y = 0.082;
-    const capTop = new THREE.Mesh(new THREE.CylinderGeometry(0.146, 0.118, 0.05, 12), dark);
-    capTop.position.set(0, 0.128, -0.006);
-    const peak = new THREE.Mesh(new THREE.CylinderGeometry(0.105, 0.105, 0.012, 12, 1, false, -Math.PI / 2, Math.PI), dark);
-    peak.position.set(0, 0.058, 0.07);
-    peak.rotation.x = 0.3;
-    this.head.add(capBand, capTop, peak);
-    this.torso.add(this.head);
-
-    for (const s of [-1, 1]) {
-      const arm = new THREE.Group();
-      arm.position.set(s * 0.245, 1.46, 0);
-      const elbow = V(s * 0.05, -0.3, 0.03);
-      const wrist = V(s * 0.02, -0.56, 0.13);
-      arm.add(limb(V(0, 0, 0), elbow, 0.075, 0.062, coat), limb(elbow, wrist, 0.062, 0.055, coat));
-      const hand = blob(0.047, 0.8, 1.15, 0.7, glove, 7);
-      hand.position.copy(wrist).add(V(0, -0.045, 0.02));
-      arm.add(hand);
-      this.torso.add(arm);
-      this.arms.push(arm);
-
-      const leg = new THREE.Group();
-      leg.position.set(s * 0.1, 0.62, 0);
-      leg.add(limb(V(0, 0, 0), V(0, -0.5, 0), 0.085, 0.07, dark));
-      const boot = blob(0.09, 0.75, 0.62, 1.5, dark, 8);
-      boot.position.set(0, -0.56, 0.045);
-      leg.add(boot);
-      this.root.add(leg);
-      this.legs.push(leg);
-    }
+/** Fetches the sculpted figures once. Call before the first scene that shows them. */
+export async function loadFigures(url: (path: string) => string): Promise<void> {
+  if (models) return;
+  const loader = new GLTFLoader();
+  const [stand, row, other] = await Promise.all(
+    ['martin_stand', 'martin_row', 'other'].map((n) => loader.loadAsync(url(`assets/models/${n}.glb`)).then((g) => g.scene)),
+  );
+  for (const m of [stand, row, other]) {
+    m.traverse((o) => {
+      const mesh = o as THREE.SkinnedMesh;
+      if (!mesh.isMesh) return;
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      mesh.frustumCulled = false; // posed far from where it was sculpted
+      const mat = mesh.material as THREE.MeshStandardMaterial;
+      mat.metalness = 0;
+      for (const t of [mat.map, mat.normalMap, mat.roughnessMap]) if (t) t.anisotropy = 4;
+    });
   }
-
-  protected pose(): void {
-    const t = this.t;
-    if (this.rowing) {
-      // Sat on the thwart, pulling: lean back on the stroke, reach on the return.
-      const s = Math.sin((t / 2.35) * Math.PI * 2);
-      this.torso.position.y = -0.62;
-      this.torso.rotation.x = 0.14 - s * 0.24;
-      for (const a of this.arms) a.rotation.x = -1.05 + s * 0.34;
-      for (const l of this.legs) {
-        l.position.y = 0.05;
-        l.rotation.x = -1.25;
-      }
-      return;
-    }
-    this.torso.position.y = 0;
-    const br = Math.sin(t * 1.35);
-    if (this.walking) {
-      const w = Math.sin(t * 5.2);
-      this.legs[0].rotation.x = w * 0.45;
-      this.legs[1].rotation.x = -w * 0.45;
-      this.arms[0].rotation.x = -w * 0.3;
-      this.arms[1].rotation.x = w * 0.3;
-      this.torso.position.y = Math.abs(Math.cos(t * 5.2)) * 0.025;
-      this.torso.rotation.set(0.05, 0, w * 0.02);
-    } else {
-      for (const l of this.legs) l.rotation.x = 0;
-      this.arms[0].rotation.x = br * 0.015;
-      this.arms[1].rotation.x = -br * 0.012;
-      this.torso.rotation.set(0.02 + br * 0.006, 0, Math.sin(t * 0.43) * 0.012);
-    }
-    for (const l of this.legs) l.position.y = 0.62;
-  }
+  models = { stand, row, other };
 }
 
 /**
- * The other one. Man-shaped and wrong: too long in the arm and neck, wet and pale,
- * a face with everything slightly too far apart. It is only ever seen for a breath.
+ * Martin: oilskin coat, peaked cap, grey beard, a red scarf. Sculpted in tools/figures and carved twice, standing
+ * and seated at the oars, because a coat that is sat in does not hang like one that is stood in.
  */
-export class PresenceFigure extends Figure {
-  public readonly mat: THREE.MeshStandardMaterial;
-  private arms: THREE.Group[] = [];
-  private body = new THREE.Group();
+export class MartinFigure extends Figure {
+  public walking = false;
+  private seated = false;
+  private stand?: THREE.Object3D;
+  private bench?: THREE.Object3D;
+  private standRig?: Rig;
+  private rowRig?: Rig;
+  private stroke = 0;
+  private readonly grips = [new THREE.Vector3(), new THREE.Vector3()];
+  private readonly locks = [new THREE.Vector3(), new THREE.Vector3()];
 
   constructor() {
     super();
-    this.mat = new THREE.MeshStandardMaterial({
-      color: 0xb4babd,
-      roughness: 0.38,
-      metalness: 0.05,
-      emissive: 0x9fb0ba,
-      emissiveIntensity: 0.0,
+    this.head.position.y = 1.69;
+    this.root.add(this.head);
+    const m = models;
+    if (!m) return;
+    this.stand = cloneSkinned(m.stand);
+    this.bench = cloneSkinned(m.row);
+    this.bench.visible = false;
+    this.root.add(this.stand, this.bench);
+    this.standRig = new Rig(this.stand);
+    this.rowRig = new Rig(this.bench);
+  }
+
+  /** Seated in the boat with an oar in each hand. */
+  public get rowing(): boolean {
+    return this.seated;
+  }
+
+  public set rowing(on: boolean) {
+    this.seated = on;
+    if (this.stand) this.stand.visible = !on;
+    if (this.bench) this.bench.visible = on;
+    this.head.position.set(0, on ? 1.25 : 1.69, 0.022);
+  }
+
+  /** Puts him on the thwart, square to the boat, with his hands on these oars. */
+  public sitIn(boat: THREE.Object3D, stroke: number): void {
+    this.root.position.copy(boat.localToWorld(SEAT.clone()));
+    this.root.rotation.copy(boat.rotation);
+    this.stroke = stroke;
+    [1, -1].forEach((side, i) => {
+      oarPoint(side, stroke, -GRIP, this.grips[i]).sub(SEAT);
+      oarPoint(side, stroke, 0, this.locks[i]).sub(SEAT);
     });
-    const hole = new THREE.MeshBasicMaterial({ color: 0x000000 });
-    const glint = new THREE.MeshBasicMaterial({ color: 0xe8f2f7 });
-    const m = this.mat;
-    this.root.add(this.body);
-
-    // Legs, pelvis, a ribcage that shows, sloping shoulders
-    for (const s of [-1, 1]) {
-      this.body.add(limb(V(s * 0.075, 0.0, 0), V(s * 0.1, 0.52, 0.035), 0.033, 0.045, m));
-      this.body.add(limb(V(s * 0.1, 0.52, 0.035), V(s * 0.085, 1.0, -0.01), 0.043, 0.066, m));
-      const foot = blob(0.05, 0.8, 0.5, 2.1, m, 7);
-      foot.position.set(s * 0.075, 0.025, 0.06);
-      this.body.add(foot);
-    }
-    const pelvis = blob(0.13, 1.0, 0.75, 0.62, m);
-    pelvis.position.y = 1.02;
-    const waist = limb(V(0, 1.0, 0), V(0, 1.24, 0.0), 0.085, 0.085, m, 8);
-    const ribs = blob(0.165, 0.95, 1.35, 0.68, m, 12);
-    ribs.position.set(0, 1.4, 0.0);
-    this.body.add(pelvis, waist, ribs);
-    for (let i = 0; i < 5; i++) {
-      const rib = new THREE.Mesh(new THREE.TorusGeometry(0.135 - Math.abs(i - 2) * 0.012, 0.0085, 4, 14, Math.PI), m);
-      rib.position.set(0, 1.29 + i * 0.055, 0.005);
-      rib.rotation.x = Math.PI / 2 + 0.22;
-      rib.scale.set(1.12, 0.86, 1);
-      this.body.add(rib);
-    }
-    for (const s of [-1, 1]) {
-      this.body.add(limb(V(0, 1.6, -0.01), V(s * 0.2, 1.545, 0), 0.04, 0.035, m));
-      const arm = new THREE.Group();
-      arm.position.set(s * 0.2, 1.54, 0);
-      const elbow = V(s * 0.055, -0.43, -0.03);
-      const wrist = V(s * 0.03, -0.86, 0.09);
-      arm.add(limb(V(0, 0, 0), elbow, 0.036, 0.028, m), limb(elbow, wrist, 0.029, 0.021, m));
-      for (let f = -1; f <= 2; f++) {
-        arm.add(limb(wrist, wrist.clone().add(V(s * 0.012 * f, -0.2 + Math.abs(f) * 0.02, 0.016 * f)), 0.011, 0.006, m, 5));
-      }
-      this.body.add(arm);
-      this.arms.push(arm);
-    }
-    this.body.add(limb(V(0, 1.57, 0), V(0, 1.84, 0.035), 0.05, 0.04, m));
-
-    // The face. Long, smooth, no brow, eyes too wide, mouth hanging open much too low.
-    this.head.position.set(0, 1.9, 0.045);
-    const skull = blob(0.112, 0.84, 1.42, 1.0, m, 16);
-    this.head.add(skull);
-    for (const s of [-1, 1]) {
-      const eye = blob(0.029, 0.95, 1.25, 0.55, hole, 10);
-      eye.position.set(s * 0.047, 0.026, 0.09);
-      eye.rotation.z = s * -0.12;
-      const g = blob(0.0058, 1, 1, 1, glint, 6);
-      g.position.set(s * 0.043, 0.03, 0.108);
-      this.head.add(eye, g);
-    }
-    const mouth = blob(0.03, 0.85, 1.75, 0.5, hole, 10);
-    mouth.position.set(0.003, -0.082, 0.083);
-    this.head.add(mouth);
-    // Wet hair, plastered
-    const hair = new THREE.MeshStandardMaterial({ color: 0x0b0d0f, roughness: 0.3 });
-    for (let i = 0; i < 11; i++) {
-      const a = -1.9 + (i / 10) * 3.8 + Math.PI;
-      const top = V(Math.sin(a) * 0.05, 0.145, Math.cos(a) * 0.05);
-      const bot = V(Math.sin(a) * 0.115, -0.1 - (i % 3) * 0.05, Math.cos(a) * 0.115);
-      this.head.add(limb(top, bot, 0.02, 0.006, hair, 4));
-    }
-    const cap = blob(0.104, 0.86, 0.75, 1.0, hair, 10);
-    cap.position.set(0, 0.095, -0.012);
-    this.head.add(cap);
-    this.body.add(this.head);
   }
 
   protected pose(): void {
+    if (this.seated) this.poseRowing();
+    else this.poseStanding();
+  }
+
+  private turnHead(rig: Rig): void {
+    const q = new THREE.Quaternion().setFromEuler(
+      new THREE.Euler(this.headPitch, this.headYaw, 0, 'YXZ'),
+    );
+    rig.set('head', q);
+    this.head.position.copy(rig.pos('head')).add(new THREE.Vector3(0, 0.085, 0.022).applyQuaternion(q));
+  }
+
+  private poseRowing(): void {
+    const rig = this.rowRig;
+    if (!rig) return;
+    // He falls back on to the stroke and comes forward to the next. The legs hardly move; the back does it all.
+    const lean = 0.10 + 0.30 * Math.cos(this.stroke - 0.18);
+    rig.bend('hips');
+    rig.bend('spine', lean * 0.55);
+    rig.bend('chest', lean * 0.45 + 0.03, this.headYaw * 0.1);
+    this.turnHead(rig);
+    (['L', 'R'] as const).forEach((s, i) => {
+      const side = s === 'L' ? 1 : -1;
+      const grip = this.grips[i];
+      const shoulder = rig.pos(`upperArm${s}`);
+      const oar = this.locks[i].clone().sub(grip).normalize();
+      const along = grip.clone().sub(shoulder).add(new THREE.Vector3(0, 0.16, 0));
+      const hand = frame(along, oar).multiply(frame(REST_ALONG(side), new THREE.Vector3(side, 0, 0)).invert());
+      const wrist = rig.restAt(`hand${s}`).clone().sub(REST_GRIP(side)).applyQuaternion(hand).add(grip);
+      rig.reach(`upperArm${s}`, `foreArm${s}`, `hand${s}`, wrist, new THREE.Vector3(side * 0.75, -1, -0.35));
+      rig.set(`hand${s}`, hand);
+    });
+  }
+
+  private poseStanding(): void {
+    const rig = this.standRig;
+    if (!rig) return;
+    const t = this.t;
+    const breath = Math.sin(t * 1.35);
+    const w = t * 5.2;
+    const step = this.walking ? 1 : 0;
+    rig.bend('hips', 0, step * Math.sin(w) * 0.05, 0);
+    rig.bend('spine', 0.03 + step * 0.05 + breath * 0.006, step * -Math.sin(w) * 0.04, Math.sin(t * 0.43) * 0.012);
+    rig.bend('chest', 0.05 + breath * 0.008, step * -Math.sin(w) * 0.05 + this.headYaw * 0.12, 0);
+    this.turnHead(rig);
+    for (const [s, k] of [['L', 1], ['R', -1]] as const) {
+      const swing = Math.sin(w) * k;
+      rig.bend(`thigh${s}`, step * -swing * 0.42, 0, 0);
+      rig.bend(`shin${s}`, step * Math.max(0, Math.cos(w) * k) * 0.75, 0, 0);
+      rig.bend(`upperArm${s}`, step * swing * 0.34 + breath * 0.012 * k, 0, breath * 0.008 * k);
+      rig.bend(`foreArm${s}`, step * (-0.18 - Math.max(0, -swing) * 0.3), 0, 0);
+      rig.bend(`hand${s}`);
+    }
+    if (this.stand) this.stand.position.y = step * (Math.abs(Math.cos(w)) - 1) * 0.022;
+  }
+}
+
+/** Orientation whose first axis is `outward` and whose second lies as near `along` as it can. */
+function frame(along: THREE.Vector3, outward: THREE.Vector3): THREE.Quaternion {
+  const x = outward.clone().normalize();
+  const y = along.clone().addScaledVector(x, -along.dot(x)).normalize();
+  return new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(x, y, new THREE.Vector3().crossVectors(x, y)));
+}
+
+// How the seated hands were sculpted (tools/figures/sculpt.py, joints('row'))
+const REST_ALONG = (side: number) => new THREE.Vector3(-side * 0.1, -0.12, 1).normalize();
+const REST_GRIP = (side: number) => new THREE.Vector3(side * 0.235, 0.775, 0.44);
+
+/**
+ * The other one. Man-shaped and wrong: too long in the arm and neck, wet and pale, in what the sea has left of a
+ * keeper's coat, with a jaw that has come down much too low. It is only ever seen for a breath.
+ */
+export class PresenceFigure extends Figure {
+  /** The scenes give it the faint light it is seen by. */
+  public readonly mat: THREE.MeshStandardMaterial;
+  private rig?: Rig;
+  private lean = 0;
+
+  constructor() {
+    super();
+    this.mat = new THREE.MeshStandardMaterial();
+    this.root.add(this.head);
+    this.head.position.set(0, 1.9, 0.045);
+    if (!models) return;
+    const body = cloneSkinned(models.other);
+    this.root.add(body);
+    body.traverse((o) => {
+      const mesh = o as THREE.SkinnedMesh;
+      if (mesh.isMesh) this.mat.copy(mesh.material as THREE.MeshStandardMaterial);
+    });
+    this.mat.emissive.set(0x9fb0ba);
+    this.mat.emissiveMap = this.mat.map; // so that it glows as itself, not as a cut-out
+    this.mat.emissiveIntensity = 0;
+    body.traverse((o) => {
+      const mesh = o as THREE.SkinnedMesh;
+      if (mesh.isMesh) mesh.material = this.mat;
+    });
+    this.rig = new Rig(body);
+    const glint = new THREE.MeshBasicMaterial({ color: 0xdcebf2 });
+    for (const s of [-1, 1]) {
+      const g = new THREE.Mesh(new THREE.SphereGeometry(0.0052, 6, 5), glint);
+      g.position.set(s * 0.043, 0.032, 0.078);
+      this.head.add(g);
+    }
+  }
+
+  protected pose(): void {
+    const rig = this.rig;
+    if (!rig) return;
     // Almost still. The stillness is the point; only the head leans, slowly.
-    this.body.rotation.z = Math.sin(this.t * 0.5) * 0.012;
-    this.head.rotation.z = 0.2 + Math.sin(this.t * 0.31) * 0.04;
-    this.arms[0].rotation.x = 0.05;
-    this.arms[1].rotation.x = -0.03;
+    rig.bend('hips', 0, 0, Math.sin(this.t * 0.5) * 0.012);
+    this.lean = 0.2 + Math.sin(this.t * 0.31) * 0.05;
+    const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(this.headPitch, this.headYaw, this.lean, 'YXZ'));
+    rig.set('head', q);
+    this.head.quaternion.copy(q);
+    this.head.position.copy(rig.pos('head')).add(new THREE.Vector3(0, 0.085, 0.022).applyQuaternion(q));
+    rig.bend('upperArmL', 0.04 + Math.sin(this.t * 0.4) * 0.008);
+    rig.bend('upperArmR', -0.03, 0, Math.sin(this.t * 0.37 + 1) * 0.008);
   }
 }
