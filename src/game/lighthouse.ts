@@ -12,6 +12,8 @@ import { StoreRoom } from './storeRoom';
 import { Tex } from './tex';
 import { HangingPendulum, type WindState } from './windPhysics';
 
+const LIT_GLASS = new THREE.Color(0x8d979e);
+
 interface TowerWindowSpec {
   a: number;
   halfDeg: number;
@@ -100,6 +102,14 @@ export class Lighthouse extends RoomKit {
 
   private clockworkWheel?: THREE.Object3D;
   private clockworkSpinning = false;
+  private optic?: THREE.Group;
+  /** The driving weight on its cable: down when the works have run out, up when they are wound. */
+  private weight = new THREE.Group();
+  private wound = 0;
+  private oilColumn?: THREE.Mesh;
+  /** 0 dark, 1 burning clear. Follows lampLit at whatever pace the scene asks for. */
+  public lampLevel = 0;
+  private lampRate = 0;
   /** The keeper's chair. It is a real object because it does not always stay where he leaves it. */
   public readonly chair = new THREE.Group();
   private sconceLights: THREE.PointLight[] = [];
@@ -741,7 +751,7 @@ export class Lighthouse extends RoomKit {
       color: new THREE.Color(0.12, 0.12, 0.13),
       transparent: true,
       opacity: 0.32,
-      roughness: 0.05,
+      roughness: 1,
       metalness: 0.4,
       side: THREE.DoubleSide,
       depthWrite: false,
@@ -884,6 +894,7 @@ export class Lighthouse extends RoomKit {
     topHood.position.y = 1.78;
     opticGroup.add(topHood);
     this.group.add(opticGroup);
+    this.optic = opticGroup;
 
     const oilStand = new THREE.Group();
     oilStand.position.set(1.13, Lighthouse.TOP_Y + 0.002, 0.65);
@@ -895,17 +906,32 @@ export class Lighthouse extends RoomKit {
       leg.position.set(lx, 0.425, lz);
       oilStand.add(leg);
     }
-    const canBody = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.1, 0.16, 12), this.brassMat);
-    canBody.position.set(-0.08, 0.955, 0);
-    const canCone = new THREE.Mesh(new THREE.ConeGeometry(0.08, 0.09, 12), this.brassMat);
-    canCone.position.set(-0.08, 1.08, 0);
-    const canSpout = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.016, 0.22, 8), this.brassMat);
-    canSpout.position.set(-0.18, 1.06, 0.04);
-    canSpout.rotation.z = 0.85;
+    // The lamp's own tank: a funnel on top, and a sight glass toward whoever is pouring
+    const tank = new THREE.Mesh(new THREE.CylinderGeometry(0.115, 0.115, 0.3, 18), this.brassMat);
+    tank.position.set(0, 1.03, 0.04);
+    const funnel = new THREE.Mesh(new THREE.CylinderGeometry(0.075, 0.018, 0.09, 14, 1, true), this.brassMat);
+    funnel.position.set(0, 1.225, 0.04);
+    const gauge = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.017, 0.017, 0.25, 10),
+      new THREE.MeshBasicMaterial({ color: 0x0c1013 }),
+    );
+    gauge.position.set(0, 1.03, -0.083);
+    this.oilColumn = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.0125, 0.0125, 0.2, 10).translate(0, 0.1, 0),
+      new THREE.MeshBasicMaterial({ color: 0xe0a24a }),
+    );
+    this.oilColumn.position.set(0, 0.925, -0.0915);
+    oilStand.add(tank, funnel, gauge, this.oilColumn);
+    for (const y of [0.9, 1.125, 1.16]) {
+      const ring = new THREE.Mesh(new THREE.BoxGeometry(y === 1.125 ? 0.07 : 0.05, 0.007, 0.02), y === 1.125 ? this._iron : this.brassMat);
+      ring.position.set(0, y, -0.104);
+      oilStand.add(ring);
+    }
     const rag = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.04, 0.16), this._sack);
-    rag.position.set(0.12, 0.895, 0.02);
+    rag.position.set(-0.15, 0.895, -0.1);
     rag.rotation.y = 0.3;
-    oilStand.add(canBody, canCone, canSpout, rag);
+    oilStand.add(rag);
+    this.setOil(1);
     this.group.add(oilStand);
     this.group.updateMatrixWorld(true);
     this.collision.addBox(new THREE.Vector3(0.48, 0.9, 0.38), new THREE.Vector3(0, 0.45, 0), oilStand.matrixWorld);
@@ -923,13 +949,25 @@ export class Lighthouse extends RoomKit {
     const rim = new THREE.Mesh(new THREE.TorusGeometry(0.16, 0.02, 6, 16), this.brassMat);
     const spoke1 = new THREE.Mesh(new THREE.BoxGeometry(0.3, 0.025, 0.02), this.brassMat);
     const spoke2 = new THREE.Mesh(new THREE.BoxGeometry(0.025, 0.3, 0.02), this.brassMat);
-    const crank = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.025, 0.09), this.brassMat);
-    crank.position.set(0.08, 0, 0.05);
-    this.clockworkWheel.add(rim, spoke1, spoke2, crank);
+    const crank = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.028, 0.016), this._iron);
+    crank.position.set(0.09, 0, 0.035);
+    const hub = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.022, 0.06, 10).rotateX(Math.PI / 2), this._iron);
+    hub.position.z = 0.02;
+    const grip = new THREE.Mesh(new THREE.CylinderGeometry(0.017, 0.02, 0.11, 10).rotateX(Math.PI / 2), this._darkWood);
+    grip.position.set(Lighthouse.CRANK_R, 0, 0.09);
+    this.clockworkWheel.add(rim, spoke1, spoke2, crank, hub, grip);
     clockGroup.add(this.clockworkWheel);
-    const weightCable = new THREE.Mesh(new THREE.CylinderGeometry(0.01, 0.01, 1.1, 6), this._iron);
-    weightCable.position.set(-0.18, 0.55, 0.24);
-    clockGroup.add(weightCable);
+    // The weight that drives it, climbing its cable as he winds
+    const cable = new THREE.Mesh(new THREE.CylinderGeometry(0.006, 0.006, 1.02, 6), this._iron);
+    cable.position.set(0.31, 0.55, 0.12);
+    const pulley = new THREE.Mesh(new THREE.TorusGeometry(0.035, 0.011, 6, 12), this.brassMat);
+    pulley.position.set(0.31, 1.06, 0.12);
+    const bracket = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.03, 0.03), this._iron);
+    bracket.position.set(0.275, 1.06, 0.12);
+    const iron = new THREE.Mesh(new THREE.CylinderGeometry(0.048, 0.052, 0.2, 14), this.brassMat);
+    this.weight.add(iron);
+    this.weight.position.set(0.31, 0.12, 0.12);
+    clockGroup.add(cable, pulley, bracket, this.weight);
     this.group.add(clockGroup);
     this.group.updateMatrixWorld(true);
     this.collision.addBox(new THREE.Vector3(0.52, 1.1, 0.44), new THREE.Vector3(0, 0.55, 0), clockGroup.matrixWorld);
@@ -1496,8 +1534,8 @@ export class Lighthouse extends RoomKit {
 
     this.barometerNeedle = new THREE.Group();
     this.barometerNeedle.position.z = -0.072;
-    const hand = new THREE.Mesh(new THREE.BoxGeometry(0.008, 0.09, 0.006), this._iron);
-    hand.position.y = 0.032;
+    const hand = new THREE.Mesh(new THREE.BoxGeometry(0.007, 0.112, 0.006), this._iron);
+    hand.position.y = 0.036;
     this.barometerNeedle.add(hand);
     baroGroup.add(this.barometerNeedle);
 
@@ -1523,6 +1561,42 @@ export class Lighthouse extends RoomKit {
     if (forceState === undefined) {
       void AudioEngine.play('rag', -10);
     }
+  }
+
+  /** Radius of the crank's grip about the middle of the clockwork's wheel. */
+  public static readonly CRANK_R = 0.175;
+
+  /** How far the works are wound, 0..1. */
+  public setWound(k: number): void {
+    this.wound = Math.max(0, Math.min(1, k));
+    this.weight.position.y = 0.12 + 0.82 * this.wound;
+  }
+
+  /** How full the lamp's tank is; 1 is up to the mark. */
+  public setOil(k: number): void {
+    if (this.oilColumn) this.oilColumn.scale.y = Math.max(0.04, Math.min(1.1, k));
+  }
+
+  /** The great light, turned by hand. */
+  public turnLens(rad: number): void {
+    this.beamGroup.rotation.y -= rad;
+    if (this.optic) this.optic.rotation.y -= rad;
+  }
+
+  /** Where the beam points, as an angle in the tower's own space; it shines both ways. */
+  public beamAngle(): number {
+    return this.beamGroup.rotation.y + Math.PI;
+  }
+
+  /** 0..1, how much of the beam is lying across a bedroom window just now. */
+  public sweepLevel(): number {
+    let k = 0;
+    for (const w of this.windowSpotLights) {
+      if (w.light.position.z > -3 || w.light.position.y > 4) continue;
+      const az = Math.atan2(w.light.position.x, w.light.position.z);
+      k = Math.max(k, Math.pow(Math.abs(Math.cos(this.beamGroup.rotation.y - az)), 26));
+    }
+    return k;
   }
 
   private buildChair(): void {
@@ -1563,7 +1637,7 @@ export class Lighthouse extends RoomKit {
     });
   }
 
-  public setChair(where: 'home' | 'facing_bedroom' | 'middle' | 'fallen'): void {
+  public setChair(where: 'home' | 'facing_bedroom' | 'middle' | 'fallen' | 'lamp_room'): void {
     const y = Lighthouse.FLOOR_Y;
     const c = this.chair;
     c.rotation.set(0, 0, 0);
@@ -1576,6 +1650,10 @@ export class Lighthouse extends RoomKit {
     } else if (where === 'middle') {
       c.position.set(0.1, y, 0.35);
       c.rotation.y = 0;
+    } else if (where === 'lamp_room') {
+      // At the elbow of whoever stands at the clockwork, turned to watch him work
+      c.position.set(-0.24, Lighthouse.TOP_Y + 0.004, 1.36);
+      c.rotation.y = degToRad(-65);
     } else {
       c.position.set(-0.35, y + 0.2, -0.55);
       c.rotation.set(0, degToRad(35), Math.PI / 2);
@@ -1617,26 +1695,43 @@ export class Lighthouse extends RoomKit {
 
   private makeBarometerDialTexture(): THREE.CanvasTexture {
     const canvas = document.createElement('canvas');
-    canvas.width = 128;
-    canvas.height = 128;
+    canvas.width = 256;
+    canvas.height = 256;
     const ctx = canvas.getContext('2d');
     if (ctx) {
       ctx.fillStyle = '#e5ded0';
       ctx.beginPath();
-      ctx.arc(64, 64, 62, 0, Math.PI * 2);
+      ctx.arc(128, 128, 124, 0, Math.PI * 2);
       ctx.fill();
       ctx.strokeStyle = '#25211b';
-      ctx.lineWidth = 2;
-      for (let i = 0; i <= 16; i++) {
-        const ang = ((-120 + i * 15) * Math.PI) / 180 - Math.PI / 2;
-        const r0 = i % 4 === 0 ? 40 : 46;
+      ctx.fillStyle = '#25211b';
+      const at = (deg: number) => ((deg - 90) * Math.PI) / 180;
+      for (let i = 0; i <= 24; i++) {
+        const a = at(-120 + i * 10);
+        const r0 = i % 6 === 0 ? 96 : 104;
+        ctx.lineWidth = i % 6 === 0 ? 5 : 2.5;
         ctx.beginPath();
-        ctx.moveTo(64 + Math.cos(ang) * r0, 64 + Math.sin(ang) * r0);
-        ctx.lineTo(64 + Math.cos(ang) * 54, 64 + Math.sin(ang) * 54);
+        ctx.moveTo(128 + Math.cos(a) * r0, 128 + Math.sin(a) * r0);
+        ctx.lineTo(128 + Math.cos(a) * 116, 128 + Math.sin(a) * 116);
         ctx.stroke();
       }
-      ctx.fillStyle = '#25211b';
-      ctx.fillRect(46, 86, 36, 4);
+      ctx.font = 'bold 20px Georgia, serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      // Set letter by letter round the dial, as engraved
+      for (const [word, deg] of [['STORM', -97], ['RAIN', -47], ['CHANGE', 9], ['FAIR', 65], ['DRY', 107]] as const) {
+        const widths = [...word].map((c) => ctx.measureText(c).width + 1.5);
+        let x = -widths.reduce((n, w) => n + w, 0) / 2;
+        [...word].forEach((c, i) => {
+          const at = x + widths[i] / 2;
+          x += widths[i];
+          ctx.save();
+          ctx.translate(128, 128);
+          ctx.rotate((deg * Math.PI) / 180 + at / 84);
+          ctx.fillText(c, 0, -84);
+          ctx.restore();
+        });
+      }
     }
     const tex = new THREE.CanvasTexture(canvas);
     tex.colorSpace = THREE.SRGBColorSpace;
@@ -1646,6 +1741,10 @@ export class Lighthouse extends RoomKit {
 
   public get clockwork(): THREE.Object3D | undefined {
     return this.clockworkWheel;
+  }
+
+  public get clockRunning(): boolean {
+    return this.clockworkSpinning;
   }
 
   public setClockworkSpinning(spinning: boolean): void {
@@ -1835,8 +1934,11 @@ export class Lighthouse extends RoomKit {
   }
 
   /** Lights or kills the great lamp. The clockwork is wound separately; an unwound beam stands still. */
-  public setLamp(on: boolean): void {
+  public setLamp(on: boolean, seconds = 0): void {
     this.lampLit = on;
+    this.lampRate = seconds > 0 ? 1 / seconds : 0;
+    if (!this.lampRate) this.lampLevel = on ? 1 : 0;
+    else if (on) this.lampLevel = Math.max(this.lampLevel, 0.04);
     this.refreshLamp();
   }
 
@@ -1849,27 +1951,29 @@ export class Lighthouse extends RoomKit {
 
   // Lights stay visible and only change intensity, so shaders never recompile mid-game.
   private refreshLamp(): void {
-    const on = this.lampLit;
-    const k = 0.25 + 0.75 * this.beamStrength;
+    const v = this.lampLevel;
+    const on = v > 0;
+    const k = (0.25 + 0.75 * this.beamStrength) * v * v;
     this.beamVisuals.visible = on;
     this.beamMat.opacity = k;
-    this.spotLight.intensity = on ? 34.0 * k : 0;
-    this.opticLight.intensity = on ? 2.3 : 0;
+    this.spotLight.intensity = 34.0 * k;
+    this.opticLight.intensity = 2.3 * v;
     this.flameCore.visible = on;
+    this.flameCore.scale.set(0.35 + 0.65 * v, 0.2 + 0.8 * v, 0.35 + 0.65 * v);
     (this.haloMesh.material as THREE.SpriteMaterial).opacity = k;
     this.refreshHalo();
-    this.glassMat.color.setHex(on ? 0x8d979e : 0x45454a);
-    this.glassMat.emissive.setHex(on ? 0xe9f1f6 : 0x000000);
-    this.glassMat.emissiveIntensity = on ? 0.3 : 0.0;
-    this.glassMat.opacity = on ? 0.46 : 0.72;
-    this.glazingMat.emissive.setHex(on ? 0x9aa3ab : 0x000000);
-    this.glazingMat.emissiveIntensity = on ? 0.06 : 0.0;
-    this.glazingMat.opacity = on ? 0.34 : 0.3;
+    this.glassMat.color.setHex(0x45454a).lerp(LIT_GLASS, v);
+    this.glassMat.emissive.setHex(0xe9f1f6).multiplyScalar(v);
+    this.glassMat.emissiveIntensity = 0.3;
+    this.glassMat.opacity = 0.72 - 0.26 * v;
+    this.glazingMat.emissive.setHex(0x9aa3ab).multiplyScalar(v);
+    this.glazingMat.emissiveIntensity = 0.06;
+    this.glazingMat.opacity = 0.3 + 0.04 * v;
   }
 
   /** The glare belongs to whoever is outside looking up; from inside the room it would only be white. */
   private refreshHalo(): void {
-    const show = this.lampLit && !this.viewerInLanternRoom;
+    const show = this.lampLevel > 0 && !this.viewerInLanternRoom;
     this.haloMesh.visible = show;
     this.glowBelowMesh.visible = show;
   }
@@ -1960,13 +2064,16 @@ export class Lighthouse extends RoomKit {
         0.035 * Math.sin(this.tableLanternFlickerT * 21.0 + 1.2);
       this.tableLanternLight.intensity = 7.8 * f;
     }
-    if (this.lampLit && this.clockworkSpinning) {
-      this.beamGroup.rotation.y -= 0.45 * delta;
+    if (this.lampRate > 0) {
+      this.lampLevel = Math.max(0, Math.min(1, this.lampLevel + (this.lampLit ? 1 : -1) * this.lampRate * delta));
+      if (this.lampLevel === (this.lampLit ? 1 : 0)) this.lampRate = 0;
+      this.refreshLamp();
     }
+    if (this.clockworkSpinning) this.turnLens(0.45 * delta);
     // At night the beam comes round past each window and throws the mullions across the room.
     for (const w of this.windowSpotLights) {
       let sweep = 0;
-      if (this.lampLit && this.sweepStrength > 0.05) {
+      if (this.lampLevel > 0.5 && this.sweepStrength > 0.05) {
         const az = Math.atan2(w.light.position.x, w.light.position.z);
         const c = Math.abs(Math.cos(this.beamGroup.rotation.y - az));
         sweep = Math.pow(c, 26) * 1.35 * this.sweepStrength;
@@ -1974,7 +2081,8 @@ export class Lighthouse extends RoomKit {
       w.light.intensity = w.baseIntensity * (this.windowScale + sweep);
     }
     if (this.clockworkWheel && this.clockworkSpinning) {
-      this.clockworkWheel.rotation.z -= 1.4 * delta;
+      this.clockworkWheel.rotation.z += 0.5 * delta; // paying out what he wound in
+      if (this.wound > 0.3) this.setWound(this.wound - 0.0012 * delta);
     }
   }
 }

@@ -17,6 +17,8 @@ export interface GameSettings {
   subtitles: boolean;
   muted: boolean;
   touch_controls: TouchMode;
+  /** A small mark on the way to the next piece of work. */
+  guide: boolean;
 }
 
 const STORAGE_KEY = 'flannan_light_settings_v6';
@@ -35,6 +37,7 @@ export const DEFAULT_SETTINGS: GameSettings = {
   subtitles: true,
   muted: false,
   touch_controls: 'auto',
+  guide: true,
 };
 
 function clamp(v: number, lo: number, hi: number): number {
@@ -67,6 +70,7 @@ export function loadSettings(): GameSettings {
       subtitles: Boolean(parsed.subtitles ?? DEFAULT_SETTINGS.subtitles),
       muted: Boolean(parsed.muted ?? DEFAULT_SETTINGS.muted),
       touch_controls: touch,
+      guide: Boolean(parsed.guide ?? DEFAULT_SETTINGS.guide),
     };
   } catch {
     return { ...DEFAULT_SETTINGS };

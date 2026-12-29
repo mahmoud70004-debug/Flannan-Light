@@ -1,13 +1,24 @@
 {
   "boat_1": { "text": "There you are. Hold on to something... the crossing's rough.", "gap": 1.2 },
-  "boat_2": { "text": "Two hours out, and not another sail. You'll get used to that.", "gap": 1.4 },
   "boat_3": { "text": "Martin. I look after the lights, for the Board. This one's yours now.", "gap": 1.2 },
-  "boat_4": { "text": "Nobody lives out here. There are the other keepers... and you'll only ever know them by their lamps.", "gap": 1.0 },
-  "boat_5": { "text": "The tender sails when the sea allows it. And if the boat doesn't come... nobody comes.", "gap": 2.2 },
   "boat_6": { "text": "The man before you? ... He kept a very tidy log.", "gap": 2.6 },
   "boat_7": { "text": "There. That's your island.", "gap": 1.6 },
-  "boat_8": { "text": "Everything you need is on the cylinder. Play it when you're dry. Lamp lit by dark, every day. That's the whole of the job.", "gap": 1.0 },
-  "boat_9": { "text": "I'll be back on the fourth day, if I can land. Welcome to your light, keeper.", "gap": 0.8 },
+
+  "boat_10": { "text": "I'll walk you up, and show you the lamp. Then I'm away, before the dark.", "gap": 0.8 },
+
+  "d1_1": { "text": "Mind the steps. They never dry.", "gap": 0.8 },
+  "d1_2": { "text": "Twenty miles to the nearest house. You'll find yourself looking for its lights. Everyone does.", "gap": 1.0 },
+  "d1_3": { "text": "The last man used to meet me here, at the top. Every time. ... And then one day he didn't.", "gap": 1.2, "speed": 0.86 },
+  "d1_4": { "text": "Seventy-two steps. Count them once, and never again.", "gap": 0.8 },
+  "d1_5": { "text": "Here she is. Now, the salt gets on everything. Wipe that pane, so they can see her.", "gap": 0.6 },
+  "d1_6": { "text": "There. Now they can see you.", "gap": 0.6 },
+  "d1_7": { "text": "Now wind her. Round and round, until she stops you.", "gap": 0.6 },
+  "d1_8": { "text": "Hear that? While that ticks, she turns. If it stops, you wind it. You, and nobody else.", "gap": 0.8, "speed": 0.88 },
+  "d1_9": { "text": "Chalk it on the slate. One stroke for every winding. Then there's never any doubt who did it.", "gap": 0.6 },
+  "d1_10": { "text": "Good. Now strike a match.", "gap": 0.5 },
+  "d1_11": { "text": "There's nothing else like it, is there?", "gap": 1.6, "speed": 0.86 },
+  "d1_12": { "text": "One rule. If she goes out, you light her. Before you see to the door. Before you see to anything. Whatever you hear.", "gap": 1.2, "speed": 0.84 },
+  "d1_13": { "text": "I'll see myself down. Watch me off from the gallery, if you like. I always look back.", "gap": 0.6 },
 
   "cyl_1": { "text": "Keeper's instructions. Northern Lighthouse Board. Nineteen hundred.", "gap": 0.9, "fx": "cylinder" },
   "cyl_2": { "text": "You are now the keeper of this light.", "gap": 0.9, "fx": "cylinder" },
@@ -24,6 +35,8 @@
   "d4_2": { "text": "Oil, flour, a sack of coal. It's all down in the store for you.", "gap": 0.8 },
   "d4_3": { "text": "You look well. Sleeping? ... No. Nobody does, the first week.", "gap": 1.0 },
   "d4_4": { "text": "If the clockwork sticks, don't force it. Knock the frost off, then wind. It sticks for everyone.", "gap": 0.9 },
+  "d4_6": { "text": "Let me see your log. ... A lantern on the landing? There was no boat out that night, keeper. Not in that.", "gap": 1.2, "speed": 0.86 },
+  "d4_7": { "text": "Let me see your log. ... Nothing to report. That's what he always wrote.", "gap": 1.4, "speed": 0.86 },
   "d4_5": { "text": "I can't stay, the tide's turning. Three days. Keep her lit.", "gap": 0.6 },
 
   "d7_1": { "text": "I'm only here a minute. There's weather coming. A bad one.", "gap": 0.9, "speed": 0.86 },

@@ -21,6 +21,8 @@ npm run build
   - `script.ts` every day's tasks, log, diary, signals and papers. Change the writing here.
   - `voiceLines.json` every spoken line.
   - `director.ts` what happens and when. Scenes are generators run on game time by `runner.ts`.
+  - `handwork.ts` the jobs done with the hand on screen: wiping, winding, the match, the oil, the slate, the horn.
+  - `slate.ts` the salt on the window and the strokes on the slate.
   - `figures.ts`, `props.ts` the people and the things.
 - `src/components/` the title screen, the HUD, pages and menus.
 - `tools/audio/` scripts that record the voice lines and synthesise the effects.
@@ -33,9 +35,13 @@ npm run build
 | | Touch | Keyboard and mouse |
 |---|---|---|
 | Move, look | left stick, drag the right side | WASD, mouse |
-| Use, or hold to work | hand button | E, Enter or Space |
+| Use | hand button | E, Enter or Space |
+| Work | the gesture shown on screen: wipe, turn, swipe, pull. Or hold the hand button | the same with the mouse button held, or hold E |
+| Choose | tap | 1, 2 or click |
 | Raise or lower the hand lantern | lantern button above it | F |
 | Journal, pause | top right | J, Esc |
+
+A mark on screen points along the way to the next task. It can be turned off in Settings, "Guide to the next task".
 
 The lantern is never lit for the player. When it is dark and it is not in hand, its button breathes.
 

@@ -19,7 +19,7 @@ import {
   IconSoundOn,
 } from './Icons';
 import { SettingsModal } from './SettingsModal';
-import { DayCard, HoldRing, InkPage, JournalModal, SignalPanel } from './StoryOverlays';
+import { ChoicePanel, DayCard, GestureHint, InkPage, JournalModal, SignalPanel } from './StoryOverlays';
 
 interface GameViewProps {
   settings: GameSettings;
@@ -46,13 +46,13 @@ const EMPTY_HUD: HudSnapshot = {
   info: '',
   day: 1,
   objective: '',
+  objectiveAt: '',
+  work: null,
+  choice: null,
   remaining: [],
   prompt: '',
   canInteract: false,
   lantern: null,
-  hold: null,
-  holdCycle: 0,
-  holdCycles: 1,
   subtitle: null,
   fade: { opacity: 1, seconds: 0 },
   card: null,
@@ -64,6 +64,7 @@ const EMPTY_HUD: HudSnapshot = {
   playing: false,
   diary: [],
   papers: [],
+  choices: {},
   exit: false,
 };
 
@@ -110,6 +111,15 @@ export const GameView: React.FC<GameViewProps> = ({
   });
 
   const usePointerRef = useRef<number | null>(null);
+  const handPointerRef = useRef<number | null>(null);
+  const guideRef = useRef<HTMLDivElement | null>(null);
+  const guideArrowRef = useRef<SVGSVGElement | null>(null);
+  const guideTextRef = useRef<HTMLSpanElement | null>(null);
+  const handDotRef = useRef<HTMLDivElement | null>(null);
+  const choosingRef = useRef(false);
+  choosingRef.current = hud.choice !== null;
+  const workingRef = useRef(false);
+  workingRef.current = hud.work !== null;
 
   const stickRef = useRef<{
     id: number | null;
@@ -182,6 +192,28 @@ export const GameView: React.FC<GameViewProps> = ({
     if (!el) return;
     const engine = new FlannanGameEngine(el, settings, continueWatch, setHud, startAt);
     engineRef.current = engine;
+    // These two follow the picture frame by frame, so they are moved by hand rather than rendered.
+    engine.onMarks = ({ guide, hand }) => {
+      const g = guideRef.current;
+      if (g) {
+        // Near enough to reach, the prompt says the rest
+        const near = guide && !guide.offscreen ? Math.min(1, Math.max(0, (guide.metres - 1.5) / 1.2)) : 1;
+        g.style.opacity = guide ? String(near) : '0';
+        if (guide) {
+          g.style.left = `${guide.x * 100}%`;
+          g.style.top = `${guide.y * 100}%`;
+          if (guideArrowRef.current) {
+            guideArrowRef.current.style.transform = `rotate(${guide.offscreen ? (guide.angle * 180) / Math.PI : 90}deg)`;
+          }
+          if (guideTextRef.current) guideTextRef.current.textContent = guide.offscreen ? '' : `${Math.max(1, Math.round(guide.metres))} m`;
+        }
+      }
+      const h = handDotRef.current;
+      if (h && hand) {
+        h.style.left = `${hand.x * 100}%`;
+        h.style.top = `${hand.y * 100}%`;
+      }
+    };
 
     const settleTimers: number[] = [];
 
@@ -262,6 +294,10 @@ export const GameView: React.FC<GameViewProps> = ({
         return;
       }
       if (pauseRef.current) return;
+      if (choosingRef.current && (e.code === 'Digit1' || e.code === 'Digit2')) {
+        engine.pick(e.code === 'Digit1' ? 0 : 1);
+        return;
+      }
       if (!e.repeat && ['KeyE', 'Enter', 'Space'].includes(e.code)) {
         engine.interactPressed();
       }
@@ -278,7 +314,8 @@ export const GameView: React.FC<GameViewProps> = ({
 
     const onMouseMove = (e: MouseEvent) => {
       if (document.pointerLockElement === el && !pauseRef.current) {
-        engine.lookBy(e.movementX, e.movementY);
+        if (workingRef.current) engine.handBy(e.movementX, e.movementY);
+        else engine.lookBy(e.movementX, e.movementY);
       }
     };
 
@@ -286,11 +323,12 @@ export const GameView: React.FC<GameViewProps> = ({
       keysRef.current.clear();
       engine.moveInput.set(0, 0);
       engine.interactReleased();
+      engine.handUp();
     };
 
     // Losing pointer lock is how the browser reports Esc while playing with a mouse.
     const onLockChange = () => {
-      if (!document.pointerLockElement && !pauseRef.current && document.hasFocus()) setPauseOpen(true);
+      if (!document.pointerLockElement && !pauseRef.current && !choosingRef.current && document.hasFocus()) setPauseOpen(true);
     };
 
     window.addEventListener('blur', onBlur);
@@ -324,6 +362,12 @@ export const GameView: React.FC<GameViewProps> = ({
     engineRef.current?.applySettings(settings);
   }, [settings]);
 
+  // Two lines to pick between need a free mouse
+  useEffect(() => {
+    if (hud.choice && document.pointerLockElement) document.exitPointerLock();
+  }, [hud.choice !== null]);
+
+  const touchWanted = settings.touch_controls === 'on' || (settings.touch_controls === 'auto' && hasUsedTouch);
   const showTouchControls =
     hud.playing &&
     !paused &&
@@ -331,7 +375,9 @@ export const GameView: React.FC<GameViewProps> = ({
     !hud.signal &&
     !hud.scope &&
     !hud.letterbox &&
-    (settings.touch_controls === 'on' || (settings.touch_controls === 'auto' && hasUsedTouch));
+    !hud.work &&
+    !hud.choice &&
+    touchWanted;
 
   const toLocalXY = (clientX: number, clientY: number) => {
     const rect = rootRef.current?.getBoundingClientRect();
@@ -357,6 +403,22 @@ export const GameView: React.FC<GameViewProps> = ({
     }
 
     const { x, y } = toLocalXY(e.clientX, e.clientY);
+
+    if (hud.choice) return;
+
+    // With work in front of him the whole screen is the thing under his hand; the button does it for him.
+    if (hud.work) {
+      safeCapturePointer(e.currentTarget as HTMLDivElement, e.pointerId);
+      if (touchWanted && Math.hypot(x - geom.btnX, y - geom.btnY) <= geom.buttonRadius + 10) {
+        usePointerRef.current = e.pointerId;
+        engineRef.current?.interactPressed();
+      } else if (handPointerRef.current === null) {
+        handPointerRef.current = e.pointerId;
+        if (document.pointerLockElement === mountRef.current) engineRef.current?.handDown(null);
+        else engineRef.current?.handDown(x / geom.vw, y / geom.vh);
+      }
+      return;
+    }
 
     // A page or the signal lamp takes the whole screen as its button.
     if (hud.page || hud.signal || (hud.card && hud.canInteract)) {
@@ -404,7 +466,9 @@ export const GameView: React.FC<GameViewProps> = ({
 
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     const { x, y } = toLocalXY(e.clientX, e.clientY);
-    if (stickRef.current.id === e.pointerId) {
+    if (handPointerRef.current === e.pointerId) {
+      if (document.pointerLockElement !== mountRef.current) engineRef.current?.handTo(x / geom.vw, y / geom.vh);
+    } else if (stickRef.current.id === e.pointerId) {
       let dx = x - stickRef.current.baseX;
       let dy = y - stickRef.current.baseY;
       const dist = Math.hypot(dx, dy);
@@ -440,6 +504,10 @@ export const GameView: React.FC<GameViewProps> = ({
   };
 
   const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (handPointerRef.current === e.pointerId) {
+      handPointerRef.current = null;
+      engineRef.current?.handUp();
+    }
     if (stickRef.current.id === e.pointerId) {
       stickRef.current = {
         id: null,
@@ -468,7 +536,7 @@ export const GameView: React.FC<GameViewProps> = ({
   const openMenu = () => setPauseOpen(true);
   const journalCount = hud.diary.length + hud.papers.length;
   const promptBottomPx = showTouchControls ? Math.max(88, Math.min(124, Math.round(geom.vh * 0.235))) : 78;
-  const overlayText = hud.page !== null || hud.signal !== null || hud.card !== null;
+  const overlayText = hud.page !== null || hud.signal !== null || hud.card !== null || hud.choice !== null;
 
   return (
     <div ref={rootRef} className="relative w-full h-full bg-black overflow-hidden select-none">
@@ -508,16 +576,57 @@ export const GameView: React.FC<GameViewProps> = ({
       {/* Crosshair */}
       {hud.playing && !paused && !overlayText && !hud.scope && !hud.letterbox && (
         <div className="pointer-events-none absolute inset-0 flex items-center justify-center z-10">
-          {hud.hold !== null ? (
-            <HoldRing value={hud.hold} cycle={hud.holdCycle} cycles={hud.holdCycles} />
-          ) : (
+          <div
+            className={`rounded-full transition-all duration-150 ${
+              hud.canInteract ? 'w-2 h-2 bg-white ring-4 ring-white/20' : 'w-1 h-1 bg-white/55'
+            }`}
+          />
+        </div>
+      )}
+
+      {/* The way to the next piece of work */}
+      <div
+        ref={guideRef}
+        className={`pointer-events-none absolute z-10 -translate-x-1/2 -translate-y-1/2 flex flex-col items-center gap-0.5 ${
+          paused || overlayText || hud.scope || hud.letterbox || hud.work ? 'invisible' : ''
+        }`}
+        style={{ opacity: 0 }}
+      >
+        <svg ref={guideArrowRef} width="18" height="18" viewBox="0 0 18 18" className="guide-mark">
+          <path d="M5 3 L13 9 L5 15" fill="none" stroke="rgba(4,8,12,0.75)" strokeWidth="5" />
+          <path d="M5 3 L13 9 L5 15" fill="none" stroke="#e9f1f6" strokeWidth="2.2" />
+        </svg>
+        <span
+          ref={guideTextRef}
+          className="font-mono-tabular text-[11px] leading-none text-[#e9f1f6] drop-shadow-[0_1px_3px_rgba(0,0,0,1)]"
+        />
+      </div>
+
+      {/* Work under his hand */}
+      {hud.work && !paused && (
+        <>
+          <GestureHint work={hud.work} touch={touchWanted} />
+          {!touchWanted && (
             <div
-              className={`rounded-full transition-all duration-150 ${
-                hud.canInteract ? 'w-2 h-2 bg-white ring-4 ring-white/20' : 'w-1 h-1 bg-white/55'
-              }`}
+              ref={handDotRef}
+              className="pointer-events-none absolute z-20 w-3 h-3 -ml-1.5 -mt-1.5 rounded-full border border-white/80 bg-white/15"
+              style={{ left: '50%', top: '50%' }}
             />
           )}
-        </div>
+          {touchWanted && (
+            <div
+              className="pointer-events-none absolute rounded-full border border-white/45 bg-black/25 text-white/80 flex items-center justify-center z-20"
+              style={{
+                width: geom.buttonRadius * 2,
+                height: geom.buttonRadius * 2,
+                left: geom.btnX - geom.buttonRadius,
+                top: geom.btnY - geom.buttonRadius,
+              }}
+            >
+              <IconHand className="w-6 h-6" />
+            </div>
+          )}
+        </>
       )}
 
       {/* Top bar: what is left to do, and three quiet buttons */}
@@ -534,9 +643,10 @@ export const GameView: React.FC<GameViewProps> = ({
           {hud.objective && !overlayText && !hud.scope && !hud.letterbox && (
             <div
               key={hud.objective}
-              className="objective-in max-w-full inline-flex items-center gap-2 border-b border-white/20 pb-1 pr-4 text-[12px] sm:text-[13px] font-mono-tabular tracking-[0.04em] text-[#cfd8e0]"
+              className="objective-in max-w-[30rem] pr-4 leading-snug"
             >
-              <span className="truncate">{hud.objective}</span>
+              <div className="font-old-english text-[17px] sm:text-[19px] text-[#eef4f8]">{hud.objective}</div>
+              {hud.objectiveAt && <div className="mt-0.5 text-[12px] sm:text-[13px] text-[#b4c2cd]">{hud.objectiveAt}</div>}
             </div>
           )}
         </div>
@@ -661,8 +771,16 @@ export const GameView: React.FC<GameViewProps> = ({
       )}
 
       {hud.card && <DayCard card={hud.card} />}
-      {hud.page && <InkPage page={hud.page} />}
-      {hud.signal && <SignalPanel signal={hud.signal} touch={hasUsedTouch} />}
+      {hud.choice && !paused && (
+        <ChoicePanel
+          choice={hud.choice}
+          signal={hud.signal !== null}
+          keys={!touchWanted}
+          onPick={(i) => engineRef.current?.pick(i)}
+        />
+      )}
+      {hud.page && <InkPage page={hud.page} choosing={hud.choice !== null} />}
+      {hud.signal && <SignalPanel signal={hud.signal} touch={hasUsedTouch} raised={hud.choice !== null} />}
 
       {/* Subtitles */}
       {hud.subtitle && !paused && (
@@ -691,7 +809,7 @@ export const GameView: React.FC<GameViewProps> = ({
       )}
 
       {diaryOpen && (
-        <JournalModal diary={hud.diary} papers={hud.papers} onClose={() => setDiaryOpen(false)} />
+        <JournalModal diary={hud.diary} papers={hud.papers} choices={hud.choices} onClose={() => setDiaryOpen(false)} />
       )}
 
       {/* Pause */}

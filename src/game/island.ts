@@ -772,6 +772,11 @@ export class Island {
     this.group.add(this.haloGroup);
   }
 
+  /** Puts out every stair lamp that stands lower than `y`. With no height, they all burn again. */
+  public snuffStairBelow(y = -Infinity): void {
+    for (const halo of this.haloGroup.children) halo.visible = halo.position.y > y;
+  }
+
   private ropeSpan(b: MeshBuilder, p0: THREE.Vector3, p1: THREE.Vector3, sag: number): void {
     const mid = new THREE.Vector3().addVectors(p0, p1).multiplyScalar(0.5);
     mid.y -= sag;

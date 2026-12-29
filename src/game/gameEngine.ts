@@ -16,8 +16,8 @@ import { removeLightWalls } from './lightWalls';
 import { Lighthouse } from './lighthouse';
 import { MeshBuilder } from './meshBuilder';
 import { paletteName } from './palettes';
-import { CollisionWorld, type HoldStep, type InteractableTarget } from './physics';
-import { PlayerController } from './player';
+import { CollisionWorld, type InteractableTarget } from './physics';
+import { drawInFront, PlayerController } from './player';
 import { detectSoftwareGl, PostProcessPipeline } from './postProcess';
 import type { GameSettings } from './settings';
 import { StormDebris } from './stormDebris';
@@ -25,13 +25,13 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { loadFigures } from './story/figures';
 import { Director } from './story/director';
 import { LAST_DAY } from './story/script';
-import type { CardView, PageView, SavedProgress, SignalView, Stage } from './story/stage';
+import type { CardView, ChoiceView, PageView, SavedProgress, SignalView, Stage, WorkView } from './story/stage';
 import { InclineTramway } from './tramway';
 import { WindController } from './windPhysics';
 
 const PROGRESS_KEY = 'flannan_light_progress_v2';
 
-const FRESH: SavedProgress = { day: 1, done: [], night: false, diary: [], papers: [], finished: false };
+const FRESH: SavedProgress = { day: 1, done: [], night: false, diary: [], papers: [], finished: false, choices: {}, stroke: null };
 
 export function loadWatchProgress(): SavedProgress {
   try {
@@ -45,6 +45,8 @@ export function loadWatchProgress(): SavedProgress {
       diary: list(p.diary),
       papers: list(p.papers),
       finished: Boolean(p.finished),
+      choices: p.choices && typeof p.choices === 'object' ? p.choices : {},
+      stroke: list<number>(p.stroke).length >= 4 ? list<number>(p.stroke) : null,
     };
   } catch {
     return { ...FRESH };
@@ -82,15 +84,14 @@ export interface HudSnapshot {
   info: string;
   day: number;
   objective: string;
+  objectiveAt: string;
+  work: WorkView | null;
+  choice: ChoiceView | null;
   remaining: string[];
   prompt: string;
   canInteract: boolean;
   /** The hand lantern: needed means it is dark and he has not lit it. Null while a scene has his hands. */
   lantern: 'lit' | 'needed' | 'out' | null;
-  /** 0..1 while work is being held, otherwise null. */
-  hold: number | null;
-  holdCycle: number;
-  holdCycles: number;
   subtitle: SubtitleCue | null;
   fade: { opacity: number; seconds: number };
   card: CardView | null;
@@ -102,10 +103,20 @@ export interface HudSnapshot {
   playing: boolean;
   diary: number[];
   papers: string[];
+  choices: Record<number, 0 | 1>;
   exit: boolean;
 }
 
+/** What moves on the screen every frame, and so goes round React. */
+export interface FrameMarks {
+  /** The way to the next piece of work, in fractions of the screen; null when there is nothing to show. */
+  guide: { x: number; y: number; metres: number; offscreen: boolean; angle: number } | null;
+  /** Where the hand is while he works. */
+  hand: { x: number; y: number } | null;
+}
+
 const _local = new THREE.Vector3();
+const _mark = new THREE.Vector3();
 
 export class FlannanGameEngine implements Stage {
   private container: HTMLElement;
@@ -149,6 +160,11 @@ export class FlannanGameEngine implements Stage {
   public letterbox = false;
   public scope = false;
   public objective = '';
+  public objectiveAt = '';
+  public work: Stage['work'] = null;
+  public readonly cursor = { x: 0, y: 0, down: false, taps: 0, assist: false };
+  public choice: Stage['choice'] = null;
+  public onMarks: ((m: FrameMarks) => void) | null = null;
   public card: CardView | null = null;
   public page: PageView | null = null;
   public signal: SignalView | null = null;
@@ -162,12 +178,10 @@ export class FlannanGameEngine implements Stage {
   private indoorBlend = 0;
   private carried: THREE.Object3D | null = null;
 
-  private holding: { target: InteractableTarget; step: HoldStep } | null = null;
-  /** Work already put into a step survives letting go of the button. */
-  private holdProgress = new WeakMap<HoldStep, { p: number; cycle: number }>();
-  private mustRelease = false;
-
   private safeSpot = new THREE.Vector3();
+  /** Where he was when he last got anywhere, and for how long he has been trying to leave it. */
+  private wedgedAt = new THREE.Vector3();
+  private wedged = 0;
   public elapsed = 0;
   private lastTime = performance.now();
   private fpsAvg = 60;
@@ -176,7 +190,6 @@ export class FlannanGameEngine implements Stage {
   private renderHeightLabel = 240;
 
   public moveInput = new THREE.Vector2(0, 0);
-  private readonly still = new THREE.Vector2(0, 0);
   private settings: GameSettings;
   private onHudUpdate: (snap: HudSnapshot) => void;
   private cue: SubtitleCue | null = null;
@@ -302,9 +315,13 @@ export class FlannanGameEngine implements Stage {
   }
 
   public setCarried(obj: THREE.Object3D | null): void {
-    if (this.carried) this.carried.removeFromParent();
+    if (this.carried) {
+      this.carried.removeFromParent();
+      drawInFront(this.carried, false);
+    }
     this.carried = obj;
     if (!obj) return;
+    drawInFront(obj);
     this.player.camera.add(obj);
     obj.position.set(-0.06, -0.66, -0.78);
     obj.rotation.set(0.12, 0.1, 0);
@@ -326,6 +343,7 @@ export class FlannanGameEngine implements Stage {
     if (p) {
       this.moveInput.set(0, 0);
       this.interactReleased();
+      this.handUp();
       AudioEngine.suspend();
     } else AudioEngine.resume();
   }
@@ -355,7 +373,6 @@ export class FlannanGameEngine implements Stage {
       'step_bare3',
       'door_close',
       'rag',
-      'oil',
       'glass1',
       'glass2',
       'ratchet',
@@ -437,9 +454,21 @@ export class FlannanGameEngine implements Stage {
     };
     void this.weather.start();
     const [, hand] = await people;
-    if (hand) this.player.giveHand(hand.scene);
     if (this.disposed) return;
     this.director = new Director(this);
+    if (hand) {
+      // One hand carries the lantern in front of the eye, the other does the work out in the light
+      const glove = hand.scene.clone(true);
+      glove.traverse((o) => {
+        const m = o as THREE.Mesh;
+        if (!m.isMesh) return;
+        const mat = (m.material as THREE.MeshStandardMaterial).clone();
+        mat.metalness = 0;
+        m.material = mat;
+      });
+      this.player.giveHand(hand.scene);
+      this.director.giveHand(glove);
+    }
 
     this.applySettings(this.settings);
     this.handleResize();
@@ -630,52 +659,53 @@ export class FlannanGameEngine implements Stage {
 
   public interactPressed(): void {
     if (!this.ready || this.paused) return;
+    if (this.work) {
+      this.cursor.assist = true;
+      this.cursor.taps += 1;
+      return;
+    }
+    if (this.choice) return;
     if (this.capture) {
       this.capture.press();
       return;
     }
     const t = this.currentTarget();
     if (!t) return;
-    const step = t.hold?.();
-    if (step) {
-      this.holding = { target: t, step };
-      this.mustRelease = false;
-      step.onStart?.();
-    } else t.interact();
+    t.interact();
+  }
+
+  // --- the finger, while there is work under it ---
+
+  /** A finger, or the mouse button, goes down at a point of the screen given as fractions; null keeps the place. */
+  public handDown(x: number | null, y = 0): void {
+    if (x !== null) this.handTo(x, y);
+    this.cursor.down = true;
+    this.cursor.taps += 1;
+  }
+
+  public handTo(x: number, y: number): void {
+    this.cursor.x = x * 2 - 1;
+    this.cursor.y = 1 - y * 2;
+  }
+
+  /** A locked mouse has no place of its own, only movement. */
+  public handBy(dx: number, dy: number): void {
+    const el = this.renderer.domElement;
+    this.cursor.x = THREE.MathUtils.clamp(this.cursor.x + (dx * 2) / Math.max(1, el.clientWidth), -0.98, 0.98);
+    this.cursor.y = THREE.MathUtils.clamp(this.cursor.y - (dy * 2) / Math.max(1, el.clientHeight), -0.98, 0.98);
+  }
+
+  public handUp(): void {
+    this.cursor.down = false;
+  }
+
+  public pick(i: 0 | 1): void {
+    this.choice?.pick(i);
   }
 
   public interactReleased(): void {
     this.capture?.release?.();
-    this.holding?.step.onStop?.();
-    this.holding = null;
-    this.mustRelease = false;
-  }
-
-  private updateHold(delta: number, target: InteractableTarget | null): void {
-    if (!this.holding) return;
-    const { step } = this.holding;
-    if (target?.id !== this.holding.target.id || target.hold?.() !== step) {
-      this.interactReleased();
-      return;
-    }
-    if (this.mustRelease) return;
-    const cycles = step.cycles ?? 1;
-    const s = this.holdProgress.get(step) ?? { p: 0, cycle: 0 };
-    this.holdProgress.set(step, s);
-    s.p = Math.min(1, s.p + delta / step.seconds);
-    step.onTick?.((s.cycle + s.p) / cycles, delta);
-    if (s.p < 1) return;
-    s.cycle += 1;
-    if (s.cycle < cycles) {
-      s.p = 0;
-      this.mustRelease = true;
-      step.onCycle?.(s.cycle);
-      return;
-    }
-    this.holdProgress.delete(step);
-    this.holding = null;
-    step.onStop?.();
-    step.onDone();
+    this.cursor.assist = false;
   }
 
   private afterDraw(cb: () => void): void {
@@ -750,7 +780,7 @@ export class FlannanGameEngine implements Stage {
 
     const windState = this.wind.update(delta);
     this.player.physicsEnabled = this.controls === 'free' && !this.player.eye && delta > 0;
-    this.player.update(delta, this.holding ? this.still : this.moveInput, this.collision, windState, indoors);
+    this.player.update(delta, this.moveInput, this.collision, windState, indoors);
     if (this.player.lanternShown()) {
       this.player.head.updateMatrixWorld(true);
       this.lighthouse.keepLightInside(this.player.head.position, this.player.lanternLight);
@@ -761,7 +791,6 @@ export class FlannanGameEngine implements Stage {
     this.gulls.update(delta);
 
     const currentTarget = this.currentTarget();
-    this.updateHold(delta, currentTarget);
 
     this.player.camera.getWorldDirection(this.listenerFwd);
     AudioEngine.updateListener(this.player.head.position, this.listenerFwd, this.listenerUp);
@@ -791,13 +820,25 @@ export class FlannanGameEngine implements Stage {
     ) {
       this.safeSpot.copy(this.player.position);
     }
-    if (this.player.position.y < SEA_Y + 0.15 && this.controls === 'free') {
+    // A cleft between the rocks and the stair can take a man and not give him back
+    const offTheWay =
+      this.controls === 'free' &&
+      !indoors &&
+      this.player.position.y < this.island.topHeight() - 1.5 &&
+      !this.island.onWalk(this.player.position);
+    if (!offTheWay || this.player.position.distanceTo(this.wedgedAt) > 1.3) {
+      this.wedged = 0;
+      this.wedgedAt.copy(this.player.position);
+    } else if (this.moveInput.length() > 0.5) this.wedged += delta;
+    if (this.wedged > 2.6 || (this.player.position.y < SEA_Y + 0.15 && this.controls === 'free')) {
+      this.wedged = 0;
       this.player.position.copy(this.safeSpot);
       this.player.velocity.set(0, 0, 0);
     }
 
     this.post.render(this.renderer, this.scene, this.player.camera, this.elapsed);
     this.emitHud(currentTarget);
+    this.emitMarks();
 
     if (this.isSoftwareGl) {
       this.afterDraw(this.tick);
@@ -817,11 +858,42 @@ export class FlannanGameEngine implements Stage {
     void AudioEngine.playAt(`step_${kind}${n}`, this.player.position, kind === 'stone' ? -13 : -11, 8);
   }
 
+  private emitMarks(): void {
+    if (!this.onMarks) return;
+    const cam = this.player.camera;
+    let guide: FrameMarks['guide'] = null;
+    if (this.settings.guide && this.controls === 'free' && !this.paused && !this.page && this.objective) {
+      const p = this.director.waypoint();
+      if (p) {
+        const metres = p.distanceTo(this.player.head.position);
+        _mark.copy(p).applyMatrix4(cam.matrixWorldInverse);
+        const behind = _mark.z > -0.05;
+        let sx = _mark.x;
+        let sy = _mark.y;
+        _mark.applyMatrix4(cam.projectionMatrix);
+        const offscreen = behind || Math.abs(_mark.x) > 0.93 || Math.abs(_mark.y) > 0.86;
+        if (offscreen) {
+          // Pushed out to the edge of the screen, on the side he has to turn to
+          if (behind) sy *= 0.35;
+          const k = 1 / Math.max(Math.abs(sx) / 0.88, Math.abs(sy) / 0.72, 0.001);
+          sx *= k;
+          sy *= k;
+        }
+        guide = {
+          x: ((offscreen ? sx : _mark.x) + 1) / 2,
+          y: (1 - (offscreen ? sy : _mark.y)) / 2,
+          metres,
+          offscreen,
+          angle: Math.atan2(-sy, sx),
+        };
+      }
+    }
+    const c = this.cursor;
+    this.onMarks({ guide, hand: this.work ? { x: (c.x + 1) / 2, y: (1 - c.y) / 2 } : null });
+  }
+
   private emitHud(target: InteractableTarget | null): void {
-    const step = this.holding?.step;
-    const held = step ? this.holdProgress.get(step) : undefined;
-    let prompt = target && !this.page ? target.getPrompt() : '';
-    if (this.mustRelease && step?.releasePrompt) prompt = step.releasePrompt;
+    const prompt = target && !this.page ? target.getPrompt() : '';
     const lookLabel = ['CRUNCH', 'PHOTO'][this.settings.look_mode];
     const shadowLabel = ['off', 'sun+window', 'full'][this.settings.shadows];
 
@@ -834,13 +906,13 @@ export class FlannanGameEngine implements Stage {
       info: `${lookLabel} ${paletteName(this.settings.palette)} · ${this.moodName} · ${this.renderHeightLabel}p · shadows ${shadowLabel}`,
       day: this.director?.day ?? this.progress.day,
       objective: this.controls === 'none' ? '' : this.objective,
+      objectiveAt: this.objectiveAt,
+      work: this.work && { ...this.work },
+      choice: this.choice && { options: this.choice.options },
       remaining: this.director?.remaining() ?? [],
       prompt,
       canInteract: target !== null || this.capture !== null,
       lantern: !this.canUseLantern() ? null : this.lanternWanted ? 'lit' : this.dark ? 'needed' : 'out',
-      hold: held ? Math.round((this.mustRelease ? 1 : held.p) * 50) / 50 : null,
-      holdCycle: held?.cycle ?? 0,
-      holdCycles: step?.cycles ?? 1,
       subtitle: this.settings.subtitles ? this.cue : null,
       fade: this.fadeState,
       card: this.card,
@@ -852,6 +924,7 @@ export class FlannanGameEngine implements Stage {
       playing: this.controls !== 'none',
       diary: this.progress.diary,
       papers: this.progress.papers,
+      choices: this.progress.choices,
       exit: this.exitFlag,
     };
     const { fps, worstMs, drawCalls, tris, ...rest } = snap;

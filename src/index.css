@@ -84,8 +84,13 @@ canvas {
   0%, 100% { box-shadow: 0 0 0 0 rgba(216, 226, 234, 0); border-color: rgba(255, 255, 255, 0.35); }
   50% { box-shadow: 0 0 0 7px rgba(216, 226, 234, 0.13); border-color: rgba(255, 255, 255, 0.95); }
 }
+@keyframes beckon {
+  0%, 100% { opacity: 0.62; }
+  50% { opacity: 1; }
+}
+.guide-mark { animation: beckon 2.4s ease-in-out infinite; }
 .lantern-needed { animation: ember 2.2s ease-in-out infinite; }
 
 @media (prefers-reduced-motion: reduce) {
-  .page-in, .card-in, .card-in-late, .thought-in, .objective-in, .lantern-needed { animation: none; }
+  .page-in, .card-in, .card-in-late, .thought-in,   .objective-in, .guide-mark, .lantern-needed { animation: none; }
 }

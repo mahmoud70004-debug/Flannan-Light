@@ -18,6 +18,34 @@ export interface SavedProgress {
   diary: number[];
   papers: string[];
   finished: boolean;
+  /** What he chose to put in the log, by day: 0 the comfortable line, 1 the true one. */
+  choices: Record<number, 0 | 1>;
+  /** The stroke the player drew on the slate, on the first evening. */
+  stroke: number[] | null;
+}
+
+/** The movement a job asks of the hand; the screen shows it once. */
+export type WorkGesture = 'wipe' | 'circle' | 'stroke' | 'swipe' | 'reach' | 'tilt' | 'tap' | 'pull';
+
+export interface WorkView {
+  gesture: WorkGesture;
+  text: string;
+  /** He has understood; the hint steps back. */
+  going: boolean;
+}
+
+export interface ChoiceView {
+  options: [string, string];
+}
+
+/** The finger, or the mouse, while he works. x and y run -1..1 across the screen, y upward. */
+export interface Cursor {
+  x: number;
+  y: number;
+  down: boolean;
+  taps: number;
+  /** The use button is held: the hands do it themselves. */
+  assist: boolean;
 }
 
 export interface CardView {
@@ -67,6 +95,11 @@ export interface Stage {
   letterbox: boolean;
   scope: boolean;
   objective: string;
+  /** Where that is, in plain words. */
+  objectiveAt: string;
+  work: WorkView | null;
+  readonly cursor: Cursor;
+  choice: (ChoiceView & { pick: (i: 0 | 1) => void }) | null;
   card: CardView | null;
   page: PageView | null;
   signal: SignalView | null;

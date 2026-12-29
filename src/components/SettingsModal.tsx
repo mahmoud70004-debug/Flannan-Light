@@ -276,6 +276,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               </button>
               <button
                 type="button"
+                onClick={() => onUpdateSettings({ ...settings, guide: !settings.guide })}
+                className="min-h-[44px] px-3 bg-white/5 hover:bg-white/15 border border-white/15 flex items-center justify-between text-[13px] cursor-pointer"
+              >
+                <span className="text-white/70">Guide to the next task</span>
+                <span className="font-mono-tabular text-white">{settings.guide ? 'On' : 'Off'}</span>
+              </button>
+              <button
+                type="button"
                 onClick={() => onUpdateSettings({ ...settings, muted: !settings.muted })}
                 className="min-h-[44px] px-3 bg-white/5 hover:bg-white/15 border border-white/15 flex items-center justify-between text-[13px] cursor-pointer"
               >

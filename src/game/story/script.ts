@@ -33,6 +33,7 @@ export type TaskId =
   | 'light'
   | 'log'
   | 'sleep'
+  | 'watch'
   | 'relight'
   | 'investigate';
 
@@ -40,6 +41,22 @@ export interface SignalScript {
   incoming: string;
   reply: string;
   answer?: string;
+  /** Two things he might send, and what each brings back. Replaces reply and answer. */
+  replies?: [SignalReply, SignalReply];
+  /** What the far light adds, whatever he said. */
+  then?: string;
+}
+
+export interface SignalReply {
+  reply: string;
+  answer: string;
+}
+
+/** What he may put in the log: first the comfortable line, then the true one. */
+export interface LogChoice {
+  options: [string, string];
+  /** The diary for the true one, where it reads differently. */
+  diary?: string;
 }
 
 export interface DayScript {
@@ -54,6 +71,8 @@ export interface DayScript {
   storm: number;
   tasks: TaskId[];
   titles?: Partial<Record<TaskId, string>>;
+  places?: Partial<Record<TaskId, string>>;
+  choice?: LogChoice;
   signal?: SignalScript;
   log: string;
   /** Written by itself after the keeper lifts the pen. */
@@ -63,63 +82,99 @@ export interface DayScript {
   diary: string;
 }
 
+/** What to do, in words nobody has to look up. */
 export const TASK_TITLES: Record<TaskId, string> = {
-  cylinder: 'Play the cylinder in the bedroom',
+  cylinder: 'Play the cylinder by the bed',
   martin: 'Speak with Martin',
-  store: 'Put the store in order',
-  baro: 'Read the glass by the door',
-  horn: 'Sound the foghorn on the gallery',
-  telescope: 'Watch for ships from the gallery',
-  signal: 'Answer the far light',
-  lens: 'Clean the lens',
-  oil: 'Fill the lamp and trim the wick',
-  clock: 'Wind the clockwork',
+  store: 'Fetch the oil can',
+  baro: 'Tap the barometer and see what weather is coming',
+  horn: 'Sound the foghorn',
+  telescope: 'Look for ships through the telescope',
+  signal: 'A light is calling. Answer it with the signal lamp',
+  lens: 'Wipe the salt off the window',
+  oil: 'Pour the oil into the lamp',
+  clock: 'Wind the clockwork that turns the lens',
   light: 'Light the lamp',
+  watch: 'Keep watch from the gallery',
   log: 'Write the log',
   sleep: 'Go to bed',
-  relight: 'The lamp is out',
+  relight: 'The lamp is out. Light it',
   investigate: 'Someone is on the stair',
+};
+
+/** And where. */
+export const TASK_PLACES: Record<TaskId, string> = {
+  cylinder: 'Bedroom, ground floor',
+  martin: 'Outside, by the gate',
+  store: 'In the store, down the stone stair',
+  baro: 'On the wall by the front door',
+  horn: 'On the gallery, outside the lamp room',
+  telescope: 'On the gallery, outside the lamp room',
+  signal: 'On the gallery, outside the lamp room',
+  lens: 'Lamp room, top of the tower',
+  oil: 'Lamp room, top of the tower',
+  clock: 'Lamp room, top of the tower',
+  light: 'Lamp room, top of the tower',
+  watch: 'Outside the lamp room',
+  log: 'The desk on the ground floor',
+  sleep: 'Bedroom, ground floor',
+  relight: 'Lamp room, top of the tower',
+  investigate: '',
 };
 
 export const LAST_DAY = 14;
 
 export const DAYS: Record<number, DayScript> = {
   1: {
-    card: 'The boat has gone',
+    card: 'One keeper at this station',
     glass: 29.8,
-    glassNote: 'Falling slowly.',
-    fog: 1,
-    rain: 0.3,
-    storm: 0.45,
-    tasks: ['cylinder', 'lens', 'oil', 'clock', 'light', 'log', 'sleep'],
-    log: 'Landed at noon. Took charge of the light. Lamp lit before dark, burning clear. One keeper at this station.',
+    glassNote: '',
+    fog: 0.85,
+    rain: 0.2,
+    storm: 0.35,
+    tasks: ['martin', 'lens', 'clock', 'light', 'watch', 'log', 'sleep'],
+    titles: { martin: 'Follow Martin up to the lamp', watch: 'See Martin off, from the gallery' },
+    places: { martin: '' },
+    log: 'Landed at noon with the superintendent. Took charge of the light. Wound the clock, once. Lamp lit before dark. One keeper at this station.',
     diary:
-      "I counted the steps to the lamp. Seventy-two. It is a comfort to have a number.\n\nMother would say it is no work for a man who does not like the dark. But I have a lamp now that can be seen for twenty miles. I have never owned so much light.",
+      'I counted the steps to the lamp. Seventy-two. It is a comfort to have a number.\n\nI can hear the clock from my bed. As long as it ticks the lamp is turning, and there is nothing in the world I have to do.',
   },
   2: {
-    card: 'Wind from the west',
-    glass: 29.7,
-    glassNote: 'Steady.',
+    card: 'Somebody wound the clock',
+    glass: 28.7,
+    glassNote: 'A gale, and soon.',
     fog: 0.95,
     rain: 0.25,
-    storm: 0.4,
-    tasks: ['store', 'baro', 'oil', 'light', 'log', 'sleep'],
-    log: 'Store put in order. Found the store door standing open. Must be a poor latch. Lamp lit at dusk.',
+    storm: 0.45,
+    tasks: ['baro', 'store', 'oil', 'light', 'watch', 'log', 'sleep'],
+    log: 'Gale from the west. Lamp went out in the night and was lit again within the half hour.',
+    choice: { options: ['Nothing else to report.', 'A lantern on the landing. No boat came.'] },
     diary:
-      'There was water on the floor this morning. Prints, as if a man had come in from the sea and stood about.\n\nMine, I suppose. I must have walked in my sleep. I did, as a boy, after the winter we lost Daniel.\n\nThe prints went to the store. I did not find any coming back.',
+      'It is one of ours. The same tin, the same dent in the lid. There are two lanterns at this station, and nobody had told me of the second.\n\nI made one mark on that slate. I have tried all evening to make another the same, and I cannot do it so well.',
   },
   3: {
-    card: 'A sail to the north',
-    glass: 29.9,
-    glassNote: 'Rising a little.',
-    fog: 0.8,
-    rain: 0.12,
-    storm: 0.3,
-    tasks: ['baro', 'telescope', 'signal', 'lens', 'light', 'log', 'sleep'],
-    signal: { incoming: 'WHO KEEPS THE LIGHT', reply: 'NEW MAN . ALL WELL', answer: 'GOOD LUCK' },
-    log: 'Steamer sighted, bound north. Exchanged signals with the far light. All well.',
+    card: 'After the gale',
+    glass: 29.4,
+    glassNote: 'Rising.',
+    fog: 0.75,
+    rain: 0.05,
+    storm: 0.2,
+    tasks: ['signal', 'light', 'watch', 'log', 'sleep'],
+    titles: { watch: 'The clockwork has stopped. Turn the lens by hand' },
+    places: { watch: 'Lamp room' },
+    signal: {
+      incoming: 'IS ALL WELL',
+      reply: '',
+      replies: [
+        { reply: 'ALL WELL', answer: 'SO SAID THE LAST MAN' },
+        { reply: 'NOT ALONE', answer: 'NO BOAT HAS PASSED US' },
+      ],
+      then: 'STEAMER TONIGHT . KEEP HER TURNING',
+    },
+    log: 'Calm, then fog. Clockwork failed. Turned the lens by hand until the steamer was past.',
+    choice: { options: ['Alone all night.', 'Somebody sat behind me.'] },
     diary:
-      'Spoke with another man today, if lamps can be said to speak. He wished me luck.\n\nI set the chair straight before I went up, and it was turned to face my door when I came down. I am sure I set it straight.',
+      'I carried the chair down again. Seventy-two steps, and it is heavier than it looks.\n\nI heard it come up. I heard every step, and I did not turn round, because I had the ship to think of. That is what I shall say if I am asked.',
   },
   4: {
     card: 'Boat day',
@@ -129,7 +184,8 @@ export const DAYS: Record<number, DayScript> = {
     rain: 0.3,
     storm: 0.45,
     tasks: ['martin', 'store', 'clock', 'light', 'log', 'sleep'],
-    titles: { store: 'Stow what Martin brought', clock: 'Free the clockwork and wind it' },
+    titles: { store: 'Carry the crate down to the store', clock: 'The clockwork is frozen. Knock the ice off and wind it' },
+    places: { store: 'It is where Martin stood, by the gate' },
     log: 'Tender landed. Oil, flour, one sack of coal. Superintendent did not stay. Clockwork stuck with frost, now freed.',
     diary:
       'I had a whole speech ready for him, and then he was here and I could not find a word of it.\n\nI stood at the head of the stair until I could not see the boat, and then I stood there some time longer.',
@@ -142,8 +198,12 @@ export const DAYS: Record<number, DayScript> = {
     rain: 0.35,
     storm: 0.55,
     tasks: ['store', 'oil', 'light', 'log', 'sleep'],
-    titles: { store: 'Bring up oil from the store' },
-    log: 'Oil brought up from the store. Rats in the store.',
+    log: 'Oil brought up from the store.',
+    choice: {
+      options: ['Rats in the store.', 'There was someone in the store.'],
+      diary:
+        'I have written that there was someone in the store. Now that it is written, I find I would give a good deal for it to have been a rat.\n\nI have put the sea chest against the door.',
+    },
     diary: 'It was a rat.\n\nIt was a rat. I have written it in the log, and so it is so.\n\nI have put the sea chest against the door.',
   },
   6: {
@@ -153,10 +213,10 @@ export const DAYS: Record<number, DayScript> = {
     fog: 1.05,
     rain: 0.5,
     storm: 0.7,
-    tasks: ['baro', 'signal', 'lens', 'clock', 'light', 'log', 'sleep'],
-    signal: { incoming: 'BIG SEA COMING', reply: 'HOLDING . ALL WELL', answer: 'SLEEP WELL' },
-    log: 'Heavy sea. Cleaned the lens twice, there being a mark on the glass. The mark was on the inside.',
-    diary: 'A hand, with the fingers spread. I wiped it from every side before I understood it was not on my side.',
+    tasks: ['lens', 'light', 'log', 'sleep'],
+    log: 'Heavy sea. Wiped the seaward pane, there being the mark of a hand on it. Could not find which side of the glass it was on.',
+    diary:
+      'A hand, with the fingers spread. I wiped it from within and it would not come. So I went out and wiped it from without.\n\nSomebody was standing where I had stood.',
   },
   7: {
     card: 'He came early',
@@ -165,7 +225,7 @@ export const DAYS: Record<number, DayScript> = {
     fog: 1.1,
     rain: 0.55,
     storm: 0.8,
-    tasks: ['martin', 'baro', 'oil', 'clock', 'light', 'log', 'sleep'],
+    tasks: ['martin', 'baro', 'light', 'log', 'sleep'],
     log: 'Lamp failed in the night, relit within the hour. Superintendent called. No boat now until the relief, on the fourteenth.',
     diary:
       'I did not tell him about the knocking. I wanted to. He looked so tired.\n\nHe says nobody can land before the fourteenth. I have written it large on the wall by the bed, so that I will believe it.\n\nNOBODY BEFORE THE FOURTEENTH.',
@@ -177,8 +237,9 @@ export const DAYS: Record<number, DayScript> = {
     fog: 1.45,
     rain: 0,
     storm: 0.12,
-    tasks: ['horn', 'telescope', 'oil', 'light', 'log', 'sleep'],
-    log: 'Thick fog. Horn sounded. No vessel seen. Saw a rock I had not marked before, on the western shore.',
+    tasks: ['horn', 'telescope', 'light', 'log', 'sleep'],
+    log: 'Thick fog. Horn sounded. No vessel seen.',
+    choice: { options: ['Saw a rock I had not marked before, on the western shore.', 'Saw a man on the western shore. He was looking at the light.'] },
     diary: 'Rocks do not turn their heads.',
   },
   9: {
@@ -190,8 +251,10 @@ export const DAYS: Record<number, DayScript> = {
     storm: 1,
     tasks: ['martin', 'store', 'signal', 'light', 'log', 'sleep'],
     titles: { store: 'Fetch what Martin left in the store' },
+    places: { martin: 'In the main room' },
     signal: { incoming: 'NO BOAT SAILED SINCE SEVENTH', reply: 'WHO WAS HERE' },
-    log: 'Superintendent called and stayed a while. Stores received. Nothing was received.',
+    log: 'A gale, three days now.',
+    choice: { options: ['Superintendent called and stayed a while.', 'Nobody has called. I gave him my cup.'] },
     diary:
       'His coat was dry.\n\nIt has rained for three days and his coat was dry, and I gave him my cup, and it is still full.',
   },
@@ -202,8 +265,7 @@ export const DAYS: Record<number, DayScript> = {
     fog: 1,
     rain: 0.8,
     storm: 1,
-    tasks: ['lens', 'oil', 'clock', 'light', 'log', 'sleep'],
-    titles: { clock: 'Free the clockwork and wind it' },
+    tasks: ['oil', 'light', 'log', 'sleep'],
     log: 'Gale. Lamp lit. Seventy-three steps to the lamp.',
     logTail: 'One of us miscounted.',
     diary: 'I did not write the last line.',
@@ -215,8 +277,9 @@ export const DAYS: Record<number, DayScript> = {
     fog: 1.1,
     rain: 0.35,
     storm: 0.5,
-    tasks: ['cylinder', 'lens', 'light', 'log', 'sleep'],
-    titles: { cylinder: 'Find where the sound is coming from' },
+    tasks: ['cylinder', 'light', 'log', 'sleep'],
+    titles: { cylinder: 'Find where the voice is coming from' },
+    places: { cylinder: 'Somewhere above' },
     log: 'Played the cylinder. It is not as I remember it.',
     logTail: 'He is only trying to frighten you.',
     diary:
@@ -229,8 +292,9 @@ export const DAYS: Record<number, DayScript> = {
     fog: 1.25,
     rain: 0.1,
     storm: 0.25,
-    tasks: ['martin', 'oil', 'clock', 'light', 'log', 'sleep'],
-    titles: { martin: 'Clean the lens', log: 'Go down and look at the log' },
+    tasks: ['martin', 'light', 'log', 'sleep'],
+    titles: { martin: 'See to the lamp', log: 'Go down and look at the log' },
+    places: { martin: 'Lamp room, top of the tower' },
     log: 'We rose at six. We cleaned the lens. We have not been apart since the boat. We are very well.',
     logPrewritten: true,
     diary: 'We are very well.',
@@ -256,11 +320,28 @@ export const DAYS: Record<number, DayScript> = {
     rain: 0,
     storm: 0.08,
     tasks: ['lens', 'light', 'log'],
-    titles: { log: 'Finish the log' },
+    titles: { lens: 'Wipe the window. They should see it burning', log: 'Finish the log' },
     log: 'Lens cleaned. Lamp lit, though it is morning, so they will know where to come. Boat sighted. They are three. We will go down to meet them.',
     diary: '',
   },
 };
+
+/** The log as he wrote it that day. */
+export function logText(day: number, choices: Record<number, 0 | 1>): string {
+  const d = DAYS[day];
+  const c = d.choice && choices[day] !== undefined ? `\n${d.choice.options[choices[day]]}` : '';
+  if (day !== 12) return d.log + c;
+  // By now somebody else has read every page
+  const told = Object.values(choices).filter((x) => x === 1).length;
+  const hid = Object.values(choices).length - told;
+  if (told + hid === 0) return d.log;
+  return `${d.log}\n${told > hid ? 'We need not write to them about the other matters. They did not come.' : 'We have nothing to report. We never do.'}`;
+}
+
+export function diaryText(day: number, choices: Record<number, 0 | 1>): string {
+  const d = DAYS[day];
+  return (choices[day] === 1 && d?.choice?.diary) || d?.diary || '';
+}
 
 export interface PaperDoc {
   id: string;
@@ -331,12 +412,12 @@ export const DOCS: PaperDoc[] = [
 ];
 
 export const THOUGHTS = {
-  chair: 'I left that chair straight.',
-  storeAjar: 'I shut that door.',
   noStores: 'There is nothing here. Nothing was brought.',
   rock: '...Only a rock.',
   handprint: "It won't come off.",
-  handInside: 'It is on the inside.',
+  again: 'I have just cleaned this.',
+  handOut: 'It must be on the outside.',
   steps: 'Seventy-three.',
+  dark: 'Too dark. I want the lantern.',
   hornAnswer: '...That was not the sea.',
 } as const;

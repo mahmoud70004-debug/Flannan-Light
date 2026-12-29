@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 
-const LOOPS = new Set(['sea', 'wind', 'rain', 'crackle', 'gull_loop', 'dread', 'room', 'oars', 'cylinder_noise', 'pen']);
+const LOOPS = new Set(['sea', 'wind', 'rain', 'crackle', 'gull_loop', 'dread', 'room', 'oars', 'cylinder_noise', 'pen', 'wiping', 'chalk', 'pouring']);
 
 export function dbToGain(db: number): number {
   if (db <= -79) return 0;

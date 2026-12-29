@@ -1,10 +1,11 @@
 import * as THREE from 'three';
 import { LOCK, oarAngles, strokeAt } from './oars';
 import * as BufferGeometryUtils from 'three/addons/utils/BufferGeometryUtils.js';
-import { StormLantern } from '../lantern';
+import { FLAME_DROP, StormLantern } from '../lantern';
 import { Lighthouse } from '../lighthouse';
 import { MeshBuilder, basisLookingAt } from '../meshBuilder';
 import { Tex } from '../tex';
+import { copyOfStroke, PLAIN_STROKE, SaltPane, Slate, type Stroke } from './slate';
 
 const V = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z);
 const TOP = Lighthouse.TOP_Y;
@@ -156,6 +157,15 @@ export function buildBoat(): THREE.Group {
   const lamp = lantern.group;
   lamp.name = 'lamp';
   lamp.userData.lantern = lantern;
+  // From the top of the tower the flame itself is less than a pixel
+  const glow = new THREE.Sprite(
+    new THREE.SpriteMaterial({ map: glowTexture(), color: 0xffb765, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, fog: false }),
+  );
+  glow.name = 'glow';
+  glow.position.y = -FLAME_DROP;
+  glow.scale.setScalar(2.4);
+  glow.visible = false;
+  lamp.add(glow);
   lamp.scale.setScalar(1.1);
   lamp.position.set(staff.x + 0.28, 1.415, staff.z);
   g.add(lamp);
@@ -186,6 +196,10 @@ export function rowOars(boat: THREE.Group, t: number, moving = true): void {
   }
 }
 
+/** Where on the pane the hand was laid. */
+export const HAND_U = 0.56;
+export const HAND_V = 0.62;
+
 /** Every small object the story needs, built once and shown or hidden by the director. */
 export class StoryProps {
   public readonly root = new THREE.Group();
@@ -199,8 +213,14 @@ export class StoryProps {
   public readonly signalLamp = new THREE.Group();
   public readonly foghorn = new THREE.Group();
 
-  /** Dirt on the great lens: front and back half, 1 = filthy. */
-  private grime: THREE.MeshBasicMaterial[] = [];
+  public readonly pane = new SaltPane();
+  public readonly slate = new Slate();
+  public strokes: Stroke[] = [];
+  /** A lantern of the station's own, burning where nobody put it. */
+  public readonly stray = new StormLantern();
+  private strayGlow!: THREE.Sprite;
+  /** The steamer's lamps, for a night when that is all of her there is. */
+  public readonly shipLamps = new THREE.Group();
   public readonly handprint: THREE.Mesh;
   public readonly frost: THREE.Mesh;
 
@@ -277,41 +297,14 @@ export class StoryProps {
     this.foghorn.add(flare, merge([cyl(0.1, 0.1, 0.34, 0, 0.12, -0.22), box(0.24, 0.05, 0.2, 0, -0.08, -0.1), box(0.32, 0.03, 0.03, 0, 0.33, -0.22)], iron));
     mount(this.foghorn, StoryProps.HORN_ANGLE);
 
-    // --- The lens ---------------------------------------------------------
-    const soot = canvasTexture(128, 128, (c) => {
-      c.clearRect(0, 0, 128, 128);
-      let s = 7;
-      const rnd = () => (s = (s * 16807) % 2147483647) / 2147483647;
-      for (let i = 0; i < 260; i++) {
-        const r = 3 + rnd() * 15;
-        const x = rnd() * 128;
-        const y = rnd() * 128;
-        const g = c.createRadialGradient(x, y, 0, x, y, r);
-        const a = 0.1 + rnd() * 0.24;
-        const v = rnd() < 0.35 ? 205 : 38;
-        g.addColorStop(0, `rgba(${v},${v},${v},${a})`);
-        g.addColorStop(1, `rgba(${v},${v},${v},0)`);
-        c.fillStyle = g;
-        c.fillRect(x - r, y - r, r * 2, r * 2);
-      }
-    });
-    for (const back of [0, 1]) {
-      // Lathe angles run from +Z like every polar angle in the tower. Half 0 is wiped from 160 degrees, half 1 from -95.
-      const pts = [[0.7, 0.18], [0.79, 0.36], [0.8, 0.6], [0.82, 0.98], [0.78, 1.2], [0.71, 1.4]].map(([r, y]) => new THREE.Vector2(r, y));
-      const geo = new THREE.LatheGeometry(pts, 12, ((back ? 220 : 40) * Math.PI) / 180, Math.PI);
-      const m = new THREE.MeshBasicMaterial({ map: soot, transparent: true, depthWrite: false, side: THREE.DoubleSide, opacity: 0 });
-      const mesh = new THREE.Mesh(geo, m);
-      mesh.position.y = TOP + 0.98;
-      mesh.renderOrder = 4;
-      this.root.add(mesh);
-      this.grime.push(m);
-    }
+    // --- The seaward pane, the slate, the second lantern --------------------
+    this.root.add(this.pane.mesh, this.slate.group);
     this.handprint = new THREE.Mesh(
       new THREE.PlaneGeometry(0.17, 0.225),
       new THREE.MeshBasicMaterial({ map: StoryProps.handTexture(), transparent: true, opacity: 0.5, depthWrite: false, side: THREE.DoubleSide }),
     );
-    this.handprint.position.copy(MeshBuilder.polar(-95, 0.84, TOP + 1.7));
-    this.handprint.rotation.y = (-95 * Math.PI) / 180;
+    this.handprint.position.copy(SaltPane.at(HAND_U, HAND_V, Lighthouse.LANTERN_R + 0.02));
+    this.handprint.rotation.y = Math.atan2(this.handprint.position.x, this.handprint.position.z);
     this.handprint.renderOrder = 5;
     this.handprint.visible = false;
     this.root.add(this.handprint);
@@ -446,6 +439,27 @@ export class StoryProps {
     );
     this.root.add(this.ship);
 
+    const lamp = (c: number, x: number, y: number, size: number) => {
+      const s = new THREE.Sprite(
+        new THREE.SpriteMaterial({ map: glowTexture(), color: c, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, fog: false }),
+      );
+      s.position.set(x, y, 0);
+      s.scale.setScalar(size);
+      this.shipLamps.add(s);
+    };
+    lamp(0xffffff, -3.4, 7.4, 7);
+    lamp(0xffffff, 5.6, 5.8, 5.4);
+    for (const x of [-1.6, 0.4, 2.2, 4.1]) lamp(0xffb765, x, 1.4, 3);
+    this.shipLamps.visible = false;
+    this.root.add(this.shipLamps);
+
+    this.strayGlow = new THREE.Sprite(
+      new THREE.SpriteMaterial({ map: glowTexture(), color: 0xffb765, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, fog: false }),
+    );
+    this.strayGlow.position.y = -FLAME_DROP;
+    this.stray.group.add(this.strayGlow);
+    this.stray.group.visible = false;
+
     // --- Papers -----------------------------------------------------------
     const page = (id: string, pos: THREE.Vector3, ry = 0, parent: THREE.Object3D = this.root, w = 0.2, h = 0.27) => {
       const g = new THREE.Group();
@@ -567,9 +581,19 @@ export class StoryProps {
     return this.phonograph.localToWorld(out.set(0, 0.55, 0.3));
   }
 
-  public setGrime(side: 0 | 1, amount: number): void {
-    this.grime[side].opacity = amount;
-    this.grime[side].visible = amount > 0.01;
+  /** `n` strokes on the slate: the first one his own, the rest the same one again. */
+  public setTally(first: Stroke | null, n: number): void {
+    this.strokes = Array.from({ length: n }, (_, i) => copyOfStroke(first ?? PLAIN_STROKE, i));
+    this.slate.set(this.strokes);
+  }
+
+  /** Stands the second lantern somewhere, base on `floor`. `far` is how large its light reads from a distance. */
+  public setStray(floor: THREE.Vector3 | null, far = 0): void {
+    const g = this.stray.group;
+    g.visible = floor !== null;
+    if (!floor) return;
+    g.position.copy(floor).add(V(0, 0.332, 0));
+    this.strayGlow.scale.setScalar(Math.max(0.42, far));
   }
 
   /** 0 = clear glass at the burner, used for the frost on the works as well. */

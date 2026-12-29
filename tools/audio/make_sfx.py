@@ -119,3 +119,60 @@ save("oars", loop(x + lp(N(9.6), 300) * 0.5, 0.8), 0.5, 2)
 # Needle down and the cylinder's own noise.
 x = bp(N(8), 500, 4500) * 0.16; x += lp((rng.random(len(x)) < 9 / SR) * rng.uniform(-3, 3, len(x)), 3600); x *= 1 + 0.25 * np.sin(2 * np.pi * 2.2 * T(8))
 save("cylinder_noise", loop(x, 0.8), 0.28, 1)
+
+# --- Work done by hand ---------------------------------------------------------------------------------------
+rng = np.random.default_rng(1899)
+
+# The clock's escapement, heard through a cabinet: two unequal wooden ticks, no ring.
+t = T(0.11); x = np.zeros(int(0.9 * SR))
+for at, g, f in [(0.0, 1.0, 620), (0.45, 0.72, 540)]:
+    q = T(0.11)
+    put(x, at, (np.sin(2 * np.pi * f * q) * np.exp(-q / 0.007) + 0.7 * np.sin(2 * np.pi * f * 2.76 * q) * np.exp(-q / 0.004)
+                + bp(N(0.11), 1100, 4200) * np.exp(-q / 0.003) * 0.9 + lp(N(0.11), 240) * np.exp(-q / 0.012) * 1.6), g)
+save("tick", x, 0.5)
+
+# A wet rag dragged over glass: friction noise that swells and thins, with the faintest squeak in it.
+d = 3.0; t = T(d); push = 0.55 + 0.45 * np.sin(2 * np.pi * 1.33 * t) ** 2
+x = bp(N(d), 380, 2100) * push + bp(N(d), 2400, 5200) * 0.22 * push
+f = 760 + 130 * np.sin(2 * np.pi * 0.67 * t) + 40 * lp(N(d), 9) / 0.02 * 0.02
+x += np.sin(2 * np.pi * np.cumsum(f) / SR) * lp(np.abs(N(d)), 12) * 0.05 * push
+save("wiping", loop(x, 0.4), 0.4, 2)
+
+# Chalk on slate: dry, grainy, close.
+d = 2.0; t = T(d); grain = (rng.random(len(t)) < 0.018) * rng.uniform(0.2, 1, len(t))
+x = bp(np.convolve(grain, np.exp(-np.arange(60) / 9), "same") * N(d), 1300, 6200) + bp(N(d), 1800, 5200) * 0.12
+x += lp(N(d), 300) * 0.5
+save("chalk", loop(x, 0.3), 0.42, 2)
+
+# A match that takes: scrape, spit, then the small flame settling.
+t = T(1.5); x = np.zeros_like(t)
+put(x, 0.0, bp(N(0.2), 1500, 6000) * np.minimum(1, T(0.2) / 0.03) * np.exp(-T(0.2) / 0.09), 0.8)
+put(x, 0.13, hp(N(0.6), 1200) * env(T(0.6), 0.012, 0.075), 1.4)
+put(x, 0.14, bp(N(1.3), 260, 1700) * env(T(1.3), 0.05, 0.3), 0.9)
+save("match", x, 0.7)
+# And one that does not.
+t = T(0.42); x = bp(N(0.42), 1500, 5600) * np.minimum(1, t / 0.03) * np.exp(-t / 0.07)
+put(x, 0.16, bp(N(0.05), 900, 5200) * np.exp(-T(0.05) / 0.004), 1.6)
+save("match_dud", x, 0.5)
+# The burner taking the flame: a soft heavy breath of air, and a low steady roar dying down to nothing.
+t = T(2.8); x = lp(N(2.8), 170, 3) * env(t, 0.12, 0.5) * 5 + bp(N(2.8), 220, 900) * env(t, 0.1, 0.42) * 0.8
+save("burner", x, 0.8)
+
+# A knuckle on a brass case with a glass front.
+t = T(0.3); x = sum(np.sin(2 * np.pi * f * t) * np.exp(-t / d) * a for f, d, a in [(410, 0.018, 1), (1130, 0.026, 0.45), (2870, 0.02, 0.16)])
+save("tap_glass", x + bp(N(0.3), 700, 3800) * np.exp(-t / 0.004) * 0.9, 0.55)
+# Ice breaking off iron.
+t = T(0.5); x = bp(N(0.5), 1800, 7000) * np.exp(-t / 0.02) + np.sin(2 * np.pi * 330 * t) * np.exp(-t / 0.03) * 0.8
+for _ in range(9): put(x, rng.uniform(0.04, 0.36), hp(N(0.06), 3200) * np.exp(-T(0.06) / 0.006), rng.uniform(0.15, 0.5))
+save("ice", x, 0.55)
+# A weight set down on boards: the chair.
+t = T(0.5); x = lp(N(0.5), 130) * np.exp(-t / 0.05) * 4 + np.sin(2 * np.pi * 88 * t) * np.exp(-t / 0.05)
+for at, g in [(0.0, 1), (0.07, 0.5), (0.11, 0.35)]: put(x, at, bp(N(0.1), 300, 1800) * np.exp(-T(0.1) / 0.01), g)
+save("set_down", x, 0.7)
+# Oil going into the tank: the one recorded glug, laid over itself at different speeds so it never repeats.
+glug, gsr = sf.read(os.path.join(OUT, "oil.ogg")); glug = glug if glug.ndim == 1 else glug.mean(1)
+x = np.zeros(int(4.6 * SR)); at = 0.0
+while at < 4.0:
+    k = rng.uniform(0.86, 1.18); n = int(len(glug) * SR / gsr / k); g = np.interp(np.linspace(0, len(glug) - 1, n), np.arange(len(glug)), glug)
+    w = np.minimum(1, np.minimum(np.arange(n), np.arange(n)[::-1]) / (0.06 * SR)); put(x, at, g * w, rng.uniform(0.7, 1)); at += n / SR * rng.uniform(0.5, 0.75)
+save("pouring", loop(x[: int(4.1 * SR)], 0.5), 0.6, 2)

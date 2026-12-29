@@ -3,12 +3,27 @@ import { AudioEngine, type PlayingSound } from '../audio';
 import { FLAME_DROP } from '../lantern';
 import { Lighthouse } from '../lighthouse';
 import { MeshBuilder } from '../meshBuilder';
-import type { HoldStep, InteractableTarget } from '../physics';
+import type { InteractableTarget } from '../physics';
 import { strokeAt } from './oars';
 import { MartinFigure, PresenceFigure, type Figure } from './figures';
-import { buildBoat, hangLamp, rowOars, StoryProps } from './props';
+import { Handwork } from './handwork';
+import { buildBoat, HAND_U, HAND_V, hangLamp, rowOars, StoryProps } from './props';
+import { SaltPane, type Stroke } from './slate';
 import { SceneRunner, type Scene } from './runner';
-import { DAYS, DOCS, LAST_DAY, TASK_TITLES, THOUGHTS, voiceLine, type DayScript, type TaskId, type VoiceId } from './script';
+import {
+  DAYS,
+  diaryText,
+  DOCS,
+  LAST_DAY,
+  logText,
+  TASK_PLACES,
+  TASK_TITLES,
+  THOUGHTS,
+  voiceLine,
+  type DayScript,
+  type TaskId,
+  type VoiceId,
+} from './script';
 import type { SavedProgress, Stage } from './stage';
 
 const TOP = Lighthouse.TOP_Y;
@@ -21,9 +36,13 @@ const polar = (a: number, r: number, y: number) => MeshBuilder.polar(a, r, y);
 
 const NIGHTS = new Set([6, 10]);
 
+/** The landing at the head of the spiral, and the spot at the clockwork, as angles about the tower. */
+const STAIR_END = 1130;
+
 /**
- * Runs the fourteen days. Routine first; every wrong thing is hung on a piece of work
- * or on where the player is looking, never on a random timer.
+ * Runs the fourteen days. Three rules hold everywhere:
+ * a day has one thing at its heart and no chore is there to fill time; whatever goes wrong goes wrong with
+ * something the player has done with his own hands; and nothing wrong is so small that it has to be pointed out.
  */
 export class Director {
   public readonly props = new StoryProps();
@@ -47,11 +66,30 @@ export class Director {
   private boatRowing = false;
   private boatSwell = 0;
   private skipOpening = false;
+  private readonly hands: Handwork;
+  private choices: Record<number, 0 | 1> = {};
+  private stroke: Stroke | null = null;
+  /** Something to walk toward that is not a task, or null to go by the open task. */
+  private lead: THREE.Vector3 | (() => THREE.Vector3) | null = null;
+  /** The lead is something to look at from the gallery, not to walk to. */
+  private sight = false;
+  private tickRate = 1;
+  /** The room about the lamp, warmed by it. Borrows the hand lantern's light while that is put away. */
+  private readonly glow = new THREE.Object3D();
+  private glowing = false;
 
   constructor(private readonly st: Stage) {
     st.lighthouse.group.add(this.props.root);
     st.scene.add(this.martin.root, this.other.root, this.boat);
     this.boat.visible = false;
+    st.scene.add(this.props.stray.group);
+    this.glow.position.set(0, TOP + 1.95, 0);
+    st.lighthouse.group.add(this.glow);
+    this.hands = new Handwork(st, this.props);
+  }
+
+  public giveHand(glove: THREE.Object3D): void {
+    this.hands.giveHand(glove);
   }
 
   // ------------------------------------------------------------------ helpers
@@ -133,11 +171,12 @@ export class Director {
 
   private warmVoices(prefix: string): void {
     const ids: string[] = [];
-    for (let i = 1; i <= 10; i++) {
+    // Lines have been cut here and there, so the numbers have gaps
+    for (let i = 1; i <= 13; i++) {
       try {
         if (voiceLine(`${prefix}_${i}` as VoiceId)) ids.push(`vo_${prefix}_${i}`);
       } catch {
-        break;
+        // no such line
       }
     }
     AudioEngine.warm(ids);
@@ -150,12 +189,12 @@ export class Director {
     size: THREE.Vector3;
     prompt: () => string | null;
     press?: () => void;
-    hold?: () => HoldStep | null;
     world?: boolean;
   }): void {
     const anchor = new THREE.Object3D();
     anchor.position.copy(o.pos);
     (o.world ? this.st.scene : this.st.lighthouse.group).add(anchor);
+    this.spots.set(o.id, anchor);
     const target: InteractableTarget = {
       id: o.id,
       object3D: anchor,
@@ -163,7 +202,6 @@ export class Director {
       enabled: () => this.st.controls === 'free' && o.prompt() !== null,
       getPrompt: () => o.prompt() ?? '',
       interact: () => o.press?.(),
-      hold: o.hold,
     };
     this.st.collision.addInteractable(target);
     this.anchors.push(o.id);
@@ -171,6 +209,8 @@ export class Director {
 
   private clearStations(): void {
     for (const id of this.anchors) this.st.collision.removeInteractable(id);
+    for (const a of this.spots.values()) a.removeFromParent();
+    this.spots.clear();
     this.anchors = [];
   }
 
@@ -188,11 +228,15 @@ export class Director {
     const gated = first === 'cylinder' || first === 'martin';
     if (gated && t !== first && !this.done.has(first)) return false;
     const ok = (x: TaskId) => !list.includes(x) || this.done.has(x);
-    if (t === 'light') return list.every((x) => ['light', 'log', 'sleep'].includes(x) || this.done.has(x));
-    if (t === 'log') return ok('light');
+    // On the first day Martin gives him one thing at a time
+    if (this.day === 1 && !list.slice(0, list.indexOf(t)).every((x) => this.done.has(x))) return false;
+    if (t === 'light') return list.every((x) => ['light', 'watch', 'log', 'sleep'].includes(x) || this.done.has(x));
+    if (t === 'watch') return ok('light') && (this.day !== 3 || this.stalled);
+    if (t === 'log') return ok('light') && ok('watch');
     if (t === 'sleep') return ok('log');
     if (this.day === 9 && t === 'signal') return ok('store');
-    if (this.day === 5 && t === 'oil') return ok('store');
+    if (t === 'oil') return ok('store');
+    if (this.day === 2 && t === 'store') return ok('baro');
     return true;
   }
 
@@ -207,10 +251,150 @@ export class Director {
 
   private refreshObjective(): void {
     if (this.night) return;
+    this.lead = null;
+    this.sight = false;
     const next = this.script.tasks.find((t) => this.open(t));
-    if (next === 'oil' && this.poured) this.st.objective = 'Trim the wick';
-    else if (next === 'lens' && this.lensDone.includes(true)) this.st.objective = 'Clean the other side of the lens';
-    else this.st.objective = next ? this.titleOf(next) : '';
+    this.st.objective = next ? this.titleOf(next) : '';
+    this.st.objectiveAt = next ? this.script.places?.[next] ?? TASK_PLACES[next] : '';
+  }
+
+  /** Something to do that is on nobody's list. */
+  private direct(text: string, at: string, lead: THREE.Vector3 | (() => THREE.Vector3) | null, sight = false): void {
+    this.sight = sight;
+    this.st.objective = text;
+    this.st.objectiveAt = at;
+    this.lead = lead;
+  }
+
+  // -------------------------------------------------------------- the way there
+
+  /** Where the open task is, in the world. */
+  private goal(): THREE.Vector3 | null {
+    if (this.lead) return typeof this.lead === 'function' ? this.lead() : this.lead;
+    if (this.night) return null;
+    const next = this.script.tasks.find((t) => this.open(t));
+    if (!next) return null;
+    const id = ({ lens: 'pane', light: 'optic', watch: null, sleep: 'bed', cylinder: this.day >= 11 ? null : 'cylinder' } as Record<string, string | null>)[next];
+    if (id === null) {
+      if (next === 'cylinder') return this.W(V(0, TOP + 1.2, 0));
+      return this.day === 3 ? this.spots.get('clock')?.getWorldPosition(V(0, 0, 0)) ?? null : this.W(polar(-8, 3.5, TOP + 1.2));
+    }
+    const key = id ?? next;
+    if (key === 'store') return this.storeSpot;
+    if (key === 'martin') return this.martin.visible && this.day !== 12 ? this.martin.eyeWorld().add(V(0, 0.42, 0)) : this.day === 12 ? this.W(V(0, TOP + 1.2, 0)) : null;
+    const a = this.spots.get(key);
+    return a ? a.getWorldPosition(V(0, 0, 0)) : null;
+  }
+
+  private storeSpot: THREE.Vector3 | null = null;
+  private readonly spots = new Map<string, THREE.Object3D>();
+
+  /** Nothing is written over what he is looking at while it stands there. */
+  private unguided = false;
+
+  /** The next thing to walk toward: the goal itself, or the door or the turn of the stair that leads to it. */
+  public waypoint(): THREE.Vector3 | null {
+    const goal = this.goal();
+    if (!goal || this.unguided) return null;
+    // Above it, so as not to cover what he is meant to see
+    if (this.sight && this.onGallery()) return goal.add(V(0, 1 + 0.1 * goal.distanceTo(this.st.player.position), 0));
+    const lh = this.st.lighthouse;
+    const zone = (l: THREE.Vector3): 'top' | 'gallery' | 'spiral' | 'cellar' | 'shed' | 'ground' | 'out' => {
+      const rad = Math.hypot(l.x, l.z);
+      if (l.y > TOP - 0.12 && rad < Lighthouse.RAIL_R + 0.6) return rad < Lighthouse.LANTERN_R + 0.02 ? 'top' : 'gallery';
+      if (l.y < -0.6 && l.z < 1 && l.x < 8) return 'cellar';
+      if (rad < Lighthouse.R_IN + 0.1 && l.y > 0.12) return 'spiral';
+      if (l.x > 3.3 && l.z < 1.3 && l.y < 3 && l.x < 7) return 'shed';
+      if (lh.isIndoors(lh.group.localToWorld(l.clone()))) return 'ground';
+      return 'out';
+    };
+    const me = this.local();
+    const here = zone(me);
+    const target = lh.group.worldToLocal(goal.clone());
+    // Things are as high as a hand; the floor they stand over is what matters
+    const there = zone(target.y > -0.2 && target.y < 2.4 ? target.clone().setY(0.05) : target);
+    // The foot of the stair stands between him and the back of the room
+    if (here === 'ground' && there === 'ground' && me.z > 1.35 && me.x < 0.1 && target.z < 1) return this.W(V(0.3, 1.4, 0.8));
+    if (here === there) return here === 'out' ? this.alongTheWalk(goal) : here === 'top' || here === 'gallery' ? this.roundTheLens(target) : goal;
+    const go = (p: THREE.Vector3) => this.W(p);
+    const up = there === 'top' || there === 'gallery' || there === 'spiral';
+    const foot = polar(Lighthouse.stairAngle(34), 2.2, 1.7);
+    const front = V(0, 1.4, 4.4);
+    const shedDoor = V(2.1, 1.3, 0);
+    switch (here) {
+      case 'gallery':
+        return this.roundTheLens(polar(-90, 2.2, TOP + 1.3));
+      case 'top':
+      {
+        if (there === 'gallery') return this.roundTheLens(polar(-90, 3.6, TOP + 1.3));
+        const a = (Math.atan2(me.x, me.z) * 180) / Math.PI;
+        const near = a > -72 && a < 60;
+        if (near && Math.hypot(me.x, me.z) > 1.75) return go(polar(Lighthouse.stairAngle(1030), 2.2, Lighthouse.stairY(1030) + 1.35));
+        return near ? go(polar(-22, 2.25, TOP + 0.9)) : this.roundTheLens(polar(-50, 2.2, TOP + 0.9));
+      }
+      case 'spiral': {
+        if (!up && me.y < 0.75) return go(V(0.3, 1.3, 1.9));
+        const t = THREE.MathUtils.clamp((me.y / Lighthouse.PITCH) * 360 + (up ? 42 : -42), 0, 1120);
+        return go(polar(Lighthouse.stairAngle(t), 2.2, Lighthouse.stairY(t) + 1.35));
+      }
+      case 'ground':
+        // Round to the front of the first step before he climbs it
+        if (up) return go(me.z > 1.8 && Math.abs(me.x) < 0.9 ? foot : V(0.25, 1.4, 2.25));
+        if (there === 'out') return go(front);
+        return go(me.x > 1.6 && Math.abs(me.z) < 0.6 ? V(4.1, 1.3, 0) : shedDoor);
+      case 'shed':
+        if (there !== 'cellar') return go(me.z < -0.5 ? V(4.4, 1.3, 0) : shedDoor);
+        return go(me.x < 3.95 ? V(4.45, 1.3, 0) : V(4.3, -1.4, -3.4));
+      case 'cellar':
+        return go(me.z < -5.2 ? V(4.3, CELLAR + 1.4, -4.5) : V(4.3, 1.2, 0));
+      default:
+        return me.z > 0 && me.y > -0.5 && Math.hypot(me.x, me.z - 3.8) < 2.4 ? go(V(0, 1.4, 2.2)) : this.alongTheWalk(go(V(0, 1.4, 3.8)));
+    }
+  }
+
+  /** Up at the lamp everything stands about the lens, and the stairwell takes a third of the floor. */
+  private roundTheLens(target: THREE.Vector3): THREE.Vector3 {
+    const me = this.local();
+    const r = Math.hypot(me.x, me.z);
+    const inside = r < Lighthouse.LANTERN_R + 0.02;
+    const deg = (v: THREE.Vector3) => (Math.atan2(v.x, v.z) * 180) / Math.PI;
+    if (Math.hypot(target.x, target.z) < 0.6) return this.W(target);
+    let a = deg(me);
+    let b = deg(target);
+    if (inside) {
+      // The well lies between -15 and 135: the floor runs the other way about
+      if (a > 30) a -= 360;
+      if (b > 30) b -= 360;
+    } else b = a + ((((b - a) % 360) + 540) % 360) - 180;
+    if (Math.abs(b - a) < 48) return this.W(target);
+    const next = a + Math.sign(b - a) * 42;
+    return this.W(polar(next, inside ? (next < -205 ? 1.45 : 1.9) : 3.42, TOP + 1.2));
+  }
+
+  /** Out of doors the way is the boarded walk: the next bend of it, unless the goal comes first. */
+  private alongTheWalk(goal: THREE.Vector3): THREE.Vector3 {
+    const pts = this.st.island.walkPoints();
+    const place = (p: THREE.Vector3): { s: number; d: number } => {
+      let best = { s: 0, d: Infinity };
+      for (let i = 0; i < pts.length - 1; i++) {
+        const ab = pts[i + 1].clone().sub(pts[i]);
+        const k = THREE.MathUtils.clamp(p.clone().sub(pts[i]).dot(ab) / ab.lengthSq(), 0, 1);
+        const d = p.distanceTo(pts[i].clone().addScaledVector(ab, k));
+        if (d < best.d) best = { s: i + k, d };
+      }
+      return best;
+    };
+    const me = place(this.st.player.position);
+    const to = place(goal);
+    if (me.d > 5) return goal;
+    // Off the boards, the way back onto them is at the upper end of the flight, where they meet the ground
+    if (me.d > 0.95 && me.s < pts.length - 1.02) return pts[Math.min(pts.length - 1, Math.floor(me.s) + 1)].clone().add(V(0, 1.3, 0));
+    const up = to.s > me.s;
+    let i = up ? Math.floor(me.s) + 1 : Math.ceil(me.s) - 1;
+    // Round the bend before he stands on it, or he would be sent back to touch it
+    if (pts[i] && this.distTo(pts[i]) < 0.6) i += up ? 1 : -1;
+    if (up ? i >= to.s : i <= to.s) return goal;
+    return pts[i] ? pts[i].clone().add(V(0, 1.3, 0)) : goal;
   }
 
   private finish(t: TaskId): void {
@@ -233,6 +417,8 @@ export class Director {
       diary: [...this.diary],
       papers: [...this.papers],
       finished: this.finished,
+      choices: { ...this.choices },
+      stroke: this.stroke,
     };
   }
 
@@ -242,6 +428,8 @@ export class Director {
     this.diary = [...p.diary];
     this.papers = [...p.papers];
     this.finished = p.finished;
+    this.choices = { ...p.choices };
+    this.stroke = p.stroke;
     this.day = Math.min(Math.max(1, p.day), LAST_DAY);
     if (opening) {
       this.scenes.run(this.opening(), 'main');
@@ -277,9 +465,9 @@ export class Director {
 
     const sea = st.island.seaward();
     const dock = st.island.walkPoints()[0].clone().setY(0).addScaledVector(sea, 2.6);
-    const lines: VoiceId[] = ['boat_1', 'boat_2', 'boat_3', 'boat_4', 'boat_5', 'boat_6', 'boat_7', 'boat_8', 'boat_9'];
+    const lines: VoiceId[] = ['boat_1', 'boat_3', 'boat_6', 'boat_7', 'boat_10'];
     const total = lines.reduce((s, id) => s + voiceLine(id).dur + voiceLine(id).gap, 0) + 9;
-    const from = dock.clone().addScaledVector(sea, 52);
+    const from = dock.clone().addScaledVector(sea, 34);
     this.boat.visible = true;
     this.boatRowing = true;
     this.boatSwell = 1;
@@ -337,7 +525,7 @@ export class Director {
     st.player.sway = 0;
     st.player.fov = st.player.baseFov;
     st.letterbox = false;
-    yield* this.startDay(1, [], true);
+    yield* this.startDay(1);
   }
 
   private *keepDoing(fn: () => void): Scene {
@@ -390,9 +578,14 @@ export class Director {
     this.martin.walking = false;
     this.martin.headSpeed = 3;
     this.other.hide();
+    this.other.root.scale.setScalar(1);
     this.other.mat.emissiveIntensity = 0;
     this.other.mat.color.setHex(0xffffff);
     this.mooredBoat(false);
+    this.hands.drop();
+    this.lead = null;
+    this.storeSpot = null;
+    this.tickRate = 1;
     this.carrying = null;
     st.setCarried(null);
     this.echoSteps = false;
@@ -401,8 +594,10 @@ export class Director {
     p.handprint.visible = false;
     p.cups.visible = false;
     p.setFrost(0);
-    p.setGrime(0, 0);
-    p.setGrime(1, 0);
+    p.pane.film = 0;
+    p.setStray(null);
+    p.shipLamps.visible = false;
+    p.setTally(this.stroke, this.tally());
     p.setPhonograph('bedroom');
     p.phonographTurning = false;
     p.clearPrints();
@@ -415,6 +610,8 @@ export class Director {
     lh.setSconces(1);
     lh.setLamp(false);
     lh.setClockworkSpinning(false);
+    lh.setWound(this.day === 1 && !this.done.has('clock') ? 0 : 0.96);
+    lh.setOil(this.open('oil') ? 0.05 : 1);
     lh.toggleTableLantern(false);
     for (const d of [lh.entranceDoor, lh.stairDoor, lh.bedroomDoor, lh.store.door]) {
       d.locked = false;
@@ -424,6 +621,7 @@ export class Director {
     st.capture = null;
     st.page = null;
     st.signal = null;
+    st.choice = null;
     st.scope = false;
     st.eyelids = 0;
     st.dread = 0;
@@ -436,7 +634,7 @@ export class Director {
     st.player.fov = st.player.baseFov;
   }
 
-  private *startDay(n: number, done: TaskId[] = [], ashore = false): Scene {
+  private *startDay(n: number, done: TaskId[] = []): Scene {
     const st = this.st;
     this.day = n;
     this.night = false;
@@ -445,41 +643,45 @@ export class Director {
     st.controls = 'none';
     st.fade(1, 0);
     st.objective = '';
+    st.island.snuffStairBelow();
+    this.unguided = false;
     this.resetProps();
     this.save();
-    if (n === 4 || n === 7 || n === 9 || n === 12) this.warmVoices(`d${n}`);
-    if (n === 1 || n === 11) this.warmVoices('cyl');
+    const ashore = n === 1 && !this.done.has('martin');
+    if (n === 1 || n === 4 || n === 7 || n === 9 || n === 12) this.warmVoices(`d${n}`);
+    if (n <= 3 || n === 11) this.warmVoices('cyl');
+    AudioEngine.warm(['tick', 'wiping', 'chalk', 'match', 'match_dud', 'burner', 'pouring', 'tap_glass', 'ice', 'set_down']);
 
     const lit = this.done.has('light');
     st.setMood(lit ? 'dusk' : 'day', 0);
     st.setWeather(d.fog, d.rain, d.storm);
-    st.lighthouse.setBarometerPressure(d.glass * 33.864);
+    // Until he raps on it the needle hangs where it hung last night
+    const stale = this.open('baro') ? (n === 2 ? 29.8 : d.glass + 0.45) : d.glass;
+    st.lighthouse.setBarometerPressure(stale * 33.864);
     if (lit) {
       st.lighthouse.setLamp(true);
       st.lighthouse.setClockworkSpinning(true);
     }
-    if (this.has('lens') && !this.done.has('lens')) {
-      this.props.setGrime(0, 0.95);
-      this.props.setGrime(1, 0.95);
-    }
+    if (this.has('lens') && !this.done.has('lens')) this.props.pane.salt();
     this.buildStations();
     this.stageDay(done);
     this.refreshObjective();
 
     if (ashore) {
       st.teleport(st.island.spawnPoint(), st.island.spawnYaw());
+    } else if (n === 1 && !this.done.has('watch')) {
+      st.teleport(this.W(polar(-40, 1.9, TOP + 0.02)), st.island.towerYaw() + Math.PI, 0);
     } else {
-      st.teleport(this.W(V(0.25, 0.1, -3.45)), st.island.towerYaw() + (n === 11 ? 0 : 0.0), 0);
+      st.teleport(this.W(V(0.25, 0.1, -3.45)), st.island.towerYaw(), 0);
     }
     st.card = { over: n === LAST_DAY ? 'The fourteenth day' : `Day ${n}`, title: d.card };
-    yield n === 1 && !ashore ? 1.6 : 3.1;
+    yield 2.7;
     st.card = null;
     yield 0.9;
     if (!ashore && done.length === 0) st.eyelids = 1;
     st.fade(0, ashore ? 2.4 : 0.4);
     st.controls = 'free';
-    if (ashore) this.scenes.run(this.boatLeaves(), 'leaving');
-    else if (st.eyelids > 0) this.scenes.run(this.wake(), 'wake');
+    if (st.eyelids > 0) this.scenes.run(this.wake(), 'wake');
   }
 
   private *wake(): Scene {
@@ -498,7 +700,9 @@ export class Director {
   private *boatLeaves(): Scene {
     const st = this.st;
     const sea = st.island.seaward();
-    const start = st.island.walkPoints()[0].clone().setY(0).addScaledVector(sea, 4.2);
+    const start = st.island.walkPoints()[0].clone().setY(0).addScaledVector(sea, 5);
+    const glow = this.boat.getObjectByName('glow');
+    if (glow) glow.visible = true;
     this.boat.visible = true;
     this.boatRowing = true;
     this.boatSwell = 1;
@@ -518,6 +722,7 @@ export class Director {
       yield 0;
     }
     this.endLoop('oars', 2);
+    if (glow) glow.visible = false;
     this.martin.hide();
     this.martin.rowing = false;
     this.boat.visible = false;
@@ -525,150 +730,75 @@ export class Director {
 
   // ----------------------------------------------------------------- stations
 
-  private buildStations(): void {
-    const lh = this.st.lighthouse;
+  /** How many strokes stand on the slate when he next sees it. His own is only ever the first. */
+  private tally(): number {
+    const d = this.day;
+    if (d <= 1) return this.done.has('clock') ? 1 : 0;
+    if (d === 2) return this.done.has('watch') ? 3 : 2;
+    if (d === 3) return this.done.has('watch') ? 4 : 3;
+    return Math.min(26, 4 + (d - 3) * 2);
+  }
 
-    // The cylinder
+  private buildStations(): void {
+    this.cylinderHeard = false;
     this.station({
       id: 'cylinder',
       pos: this.props.phonograph.position.clone().add(V(0, 0.28, 0)),
       size: V(0.75, 0.85, 0.75),
-      prompt: () => {
-        if (this.scenes.isRunning('cylinder') || this.day >= 11) return null;
-        if (this.open('cylinder')) return 'Play the cylinder';
-        return this.done.has('light') || this.day > 1 ? 'Play the cylinder again' : null;
-      },
+      prompt: () => (this.scenes.isRunning('cylinder') || this.day >= 11 || this.cylinderHeard ? null : 'Play the cylinder'),
       press: () => this.scenes.run(this.playCylinder(), 'cylinder'),
     });
 
-    // The glass
     this.station({
       id: 'baro',
       pos: Lighthouse.BAROMETER_POS,
       size: V(0.7, 0.8, 0.7),
-      prompt: () => 'Read the glass',
+      prompt: () => (this.open('baro') ? 'Tap the barometer' : null),
       press: () => this.scenes.run(this.readGlass(), 'main'),
     });
 
-    // The lens, the wick and the match all happen at the same place
-    const lensA = this.lensStep(0);
-    const lensB = this.lensStep(1);
-    const wick: HoldStep = {
-      seconds: 2.4,
-      onStart: () => this.sfx('wind_clack', this.W(V(0, TOP + 1.5, -0.6)), -12),
-      onTick: (p) => {
-        if (p > 0.5 && !wickSnip) {
-          wickSnip = true;
-          this.sfx('ratchet', this.W(V(0, TOP + 1.5, -0.6)), -10);
-        }
-      },
-      onDone: () => this.finish('oil'),
-    };
-    let wickSnip = false;
-    const match: HoldStep = {
-      seconds: 1.15,
-      onStart: () => this.sfx('rag', this.W(V(0, TOP + 1.5, -0.6)), -14),
-      onDone: () => this.scenes.run(this.lightLamp(), 'light'),
-    };
-    const relight: HoldStep = { seconds: 2.0, onDone: () => this.scenes.run(this.relit(), 'light') };
-    const optic = polar(160, 0.62, TOP + 1.55);
+    this.station({
+      id: 'pane',
+      pos: polar(SaltPane.ANGLE, 2.75, TOP + 1.45),
+      size: V(1.2, 1.4, 1.2),
+      prompt: () => (this.open('lens') && !this.scenes.isRunning('main') ? 'Wipe the window' : null),
+      press: () => this.scenes.run(this.day === 6 ? this.handOnTheGlass() : this.wipeWindow(), 'main'),
+    });
+
     this.station({
       id: 'optic',
-      pos: optic,
-      size: V(1.0, 1.9, 1.0),
+      pos: V(0, TOP + 1.55, 0),
+      size: V(1.6, 1.9, 1.6),
       prompt: () => {
         if (this.scenes.isRunning('light')) return null;
-        if (this.night) return this.relighting ? 'Relight the lamp' : null;
-        if (this.open('lens') && !this.lensDone[0]) return 'Clean the lens';
-        if (this.open('oil') && this.poured) return 'Trim the wick';
-        if (this.open('light')) return 'Strike a match';
-        return null;
+        if (this.relighting) return 'Light the lamp';
+        return !this.night && this.open('light') ? 'Light the lamp' : null;
       },
-      hold: () => {
-        if (this.night) return relight;
-        if (this.open('lens') && !this.lensDone[0]) return lensA;
-        if (this.open('oil') && this.poured) return wick;
-        return match;
-      },
-    });
-    this.lensDone = [false, false];
-    this.poured = false;
-    this.station({
-      id: 'optic_far',
-      pos: polar(-95, 0.62, TOP + 1.55),
-      size: V(1.0, 1.9, 1.0),
-      prompt: () => (this.open('lens') && !this.lensDone[1] ? 'Clean the seaward glass' : null),
-      hold: () => lensB,
+      press: () => this.scenes.run(this.relighting ? this.relight() : this.lightLamp(), 'light'),
     });
 
-    // Oil
-    const pour: HoldStep = {
-      seconds: 3.6,
-      onStart: () => void this.loopOnce('oil', this.W(V(1.13, TOP + 1, 0.65)), -7),
-      onDone: () => {
-        this.poured = true;
-        if (this.carrying === 'oil') {
-          this.st.setCarried(null);
-          this.carrying = null;
-          this.st.lighthouse.group.add(this.props.oilCan);
-          this.props.oilCan.position.set(1.28, TOP + 0.88, 0.6);
-          this.props.oilCan.rotation.set(0, 0.4, 0);
-          this.props.oilCan.visible = true;
-        }
-        this.refreshObjective();
-      },
-    };
+    this.poured = this.done.has('oil');
     this.station({
       id: 'oil',
-      pos: V(1.13, TOP + 1.0, 0.65),
+      pos: V(1.13, TOP + 1.05, 0.65),
       size: V(0.85, 1.7, 0.85),
-      prompt: () => (this.open('oil') && !this.poured ? 'Fill the reservoir' : null),
-      hold: () => pour,
+      prompt: () => (this.open('oil') && !this.poured && !this.unread ? 'Pour the oil' : null),
+      press: () => this.scenes.run(this.pourOil(), 'main'),
     });
 
-    // The clockwork
-    const works = this.W(V(-1.13, TOP + 0.8, 0.9));
-    let tick = 0;
-    const thaw: HoldStep = {
-      seconds: 3.4,
-      onTick: (p, dt) => {
-        tick += dt;
-        if (tick > 0.42) {
-          tick = 0;
-          this.sfx('wind_clack', works, -8);
-        }
-        this.props.setFrost(0.95 * (1 - p));
-      },
-      onDone: () => {
-        this.frosted = false;
-        this.props.setFrost(0);
-        this.sfx('creak1', works, -4);
-      },
-    };
-    const wind: HoldStep = {
-      seconds: 1.5,
-      cycles: 3,
-      releasePrompt: 'Let it catch',
-      onTick: (_p, dt) => {
-        tick += dt;
-        const w = lh.clockwork;
-        if (w) w.rotation.z -= dt * 4.2;
-        if (tick > 0.19) {
-          tick = 0;
-          this.sfx('ratchet', works, -7);
-        }
-      },
-      onCycle: () => this.sfx('wind_clack', works, -3),
-      onDone: () => this.finish('clock'),
-    };
-    this.frosted = (this.day === 4 || this.day === 10) && !this.done.has('clock');
+    this.frosted = this.day === 4 && !this.done.has('clock');
     if (this.frosted) this.props.setFrost(0.95);
     this.station({
       id: 'clock',
       pos: V(-1.13, TOP + 1.0, 0.65),
       size: V(0.9, 1.9, 0.9),
-      prompt: () => (this.open('clock') ? (this.frosted ? 'Knock the frost off' : 'Wind the clockwork') : null),
-      hold: () => (this.frosted ? thaw : wind),
+      prompt: () => {
+        if (this.unread) return 'Look at the slate';
+        if (this.stalled) return 'Turn the lens by hand';
+        return this.open('clock') ? (this.frosted ? 'Knock the ice off' : 'Wind the clockwork') : null;
+      },
+      press: () =>
+        this.scenes.run(this.unread ? this.readSlate() : this.stalled ? this.steamerNight() : this.windClock(), 'main'),
     });
 
     // On the gallery
@@ -677,7 +807,7 @@ export class Director {
       id: 'telescope',
       pos: rail(StoryProps.TELESCOPE_ANGLE),
       size: V(0.7, 0.8, 0.7),
-      prompt: () => 'Look through the telescope',
+      prompt: () => (this.open('telescope') ? 'Look through the telescope' : null),
       press: () => this.scenes.run(this.telescope(), 'main'),
     });
     this.station({
@@ -687,13 +817,12 @@ export class Director {
       prompt: () => (this.open('signal') ? 'Work the signal lamp' : null),
       press: () => this.scenes.run(this.signal(), 'main'),
     });
-    const blow: HoldStep = { seconds: 1.4, onDone: () => this.scenes.run(this.soundHorn(), 'horn') };
     this.station({
       id: 'horn',
       pos: rail(StoryProps.HORN_ANGLE),
       size: V(0.7, 0.8, 0.7),
       prompt: () => (this.open('horn') && !this.scenes.isRunning('horn') ? 'Sound the foghorn' : null),
-      hold: () => blow,
+      press: () => this.scenes.run(this.soundHorn(), 'horn'),
     });
 
     // The log, the bed
@@ -704,80 +833,190 @@ export class Director {
       prompt: () => (this.open('log') ? (this.script.logPrewritten ? 'Open the log' : 'Write the log') : null),
       press: () => this.scenes.run(this.writeLog(), 'main'),
     });
-    const lie: HoldStep = {
-      seconds: 1.1,
-      onStart: () => this.sfx('bed', this.W(V(-0.83, 0.6, -5)), -8),
-      onDone: () => this.scenes.run(this.night ? this.backToSleep() : this.endDay(), 'main'),
-    };
     this.station({
       id: 'bed',
       pos: V(-0.83, 0.7, -4.95),
       size: V(1.0, 1.3, 2.0),
       prompt: () => (this.open('sleep') || (this.night && this.mayReturnToBed) ? 'Lie down' : null),
-      hold: () => lie,
+      press: () => {
+        this.sfx('bed', this.W(V(-0.83, 0.6, -5)), -8);
+        this.scenes.run(this.night ? this.backToSleep() : this.endDay(), 'main');
+      },
     });
 
     this.buildPapers();
     this.buildStoreWork();
   }
 
-  private lensDone: [boolean, boolean] = [false, false];
   private poured = false;
   private frosted = false;
   private relighting = false;
   private mayReturnToBed = false;
+  private cylinderHeard = false;
+  /** Day two: the slate has something to say before any work is done up there. */
+  private unread = false;
+  /** Day three: the works have stopped with a ship coming. */
+  private stalled = false;
 
-  private async loopOnce(name: string, at: THREE.Vector3, db: number): Promise<void> {
-    await AudioEngine.playAt(name, at, db, 14);
+  // ---------------------------------------------------------------- hands-on work
+
+  private *wipeWindow(): Scene {
+    yield* this.hands.go('pane');
+    yield* this.hands.wipe('Wipe the salt away');
+    this.finish('lens');
+    yield 0.5;
+    yield* this.hands.done();
   }
 
-  private lensStep(side: 0 | 1): HoldStep {
-    let t = 0;
-    let n = 0;
-    const at = this.W(polar(side ? -95 : 160, 0.85, TOP + 1.6));
-    return {
-      seconds: 4.4,
-      onStart: () => {
-        t = 0.6;
-      },
-      onTick: (p, dt) => {
-        t += dt;
-        if (t > 0.68) {
-          t = 0;
-          this.sfx(n++ % 3 === 2 ? `glass${1 + (n % 2)}` : 'rag', at, -9);
-        }
-        this.props.setGrime(side, 0.95 * (1 - p));
-        this.st.player.roll = Math.sin(this.st.elapsed * 4.6) * 0.012;
-        if (this.day === 6 && side === 1 && p > 0.45 && !this.props.handprint.visible) {
-          this.props.handprint.visible = true;
-          this.st.dread = 0.3;
-        }
-      },
-      onDone: () => {
-        this.lensDone[side] = true;
-        this.props.setGrime(side, 0);
-        if (this.day === 6 && side === 1) {
-          this.scenes.run(this.handOnTheGlass(), 'hand');
-          return;
-        }
-        if (this.lensDone[0] && this.lensDone[1]) this.finish('lens');
-        else this.refreshObjective();
-      },
-    };
+  private *windClock(): Scene {
+    const lh = this.st.lighthouse;
+    yield* this.hands.go('crank');
+    if (this.frosted) {
+      yield* this.hands.tap('Tap to knock the ice off', V(-1.13, TOP + 0.8, 0.94), 'ice', (n) => {
+        this.props.setFrost(0.95 * (1 - n / 6));
+        this.hands.chip(V(-1.13, TOP + 0.8, 0.98));
+        return n >= 6;
+      });
+      this.frosted = false;
+      this.sfx('creak1', this.W(V(-1.13, TOP + 0.8, 0.9)), -4);
+    }
+    yield* this.hands.crank('Circle with your finger to wind');
+    lh.setClockworkSpinning(true);
+    if (this.day === 1) {
+      yield 1.2;
+      const mouth = () => this.martin.eyeWorld();
+      yield* this.say('d1_8', 'Martin', mouth);
+      this.scenes.run(this.say('d1_9', 'Martin', mouth), 'line');
+      yield* this.hands.go('slate', 0.9);
+      yield* this.hands.mark('Draw one stroke', (s) => (this.stroke = s));
+      this.props.setTally(this.stroke, 1);
+      this.finish('clock');
+      yield () => !this.scenes.isRunning('line');
+    } else this.finish('clock');
+    yield* this.hands.done();
   }
 
+  private *pourOil(): Scene {
+    this.st.setCarried(null);
+    this.carrying = null;
+    yield* this.hands.go('tank');
+    yield* this.hands.pour('Drag down to tilt the can');
+    this.poured = true;
+    this.finish('oil');
+    yield 0.3;
+    yield* this.hands.done();
+  }
+
+  private *lightLamp(): Scene {
+    const st = this.st;
+    yield* this.hands.go('lamp');
+    // The day goes out of the window while he looks for his matches, so that the lamp has something to push against
+    if (this.day !== LAST_DAY) st.setMood('dusk', 5);
+    yield* this.hands.lightLamp('Swipe to strike a match');
+    st.lighthouse.setClockworkSpinning(true);
+    yield 1.6;
+    this.finish('light');
+    yield* this.hands.done();
+  }
+
+  /** The lamp has gone out in the dark, and the matches are damp. */
+  private *relight(): Scene {
+    yield* this.hands.go('lamp', 0.45);
+    if (this.behindHim) this.scenes.run(this.behindHim(), 'behind');
+    yield* this.hands.lightLamp('Swipe to strike a match', this.day === 2 ? 1 : 2);
+    // Whoever is behind him finishes before he turns round
+    yield () => !this.scenes.isRunning('behind');
+    this.behindHim = null;
+    this.relighting = false;
+    this.st.island.snuffStairBelow();
+    this.st.lighthouse.setClockworkSpinning(true);
+    yield 0.8;
+    if (this.night) this.relit();
+    yield* this.hands.done();
+  }
+
+  /** Runs while his back is turned and both hands are busy. */
+  private behindHim: (() => Scene) | null = null;
+
+  /**
+   * Day six. There is a hand on the window. It does not come off from within; so he goes round to wipe it from
+   * without, and what he clears the glass off is looking back at him from where he stood.
+   */
   private *handOnTheGlass(): Scene {
-    yield 0.9;
-    this.think(THOUGHTS.handprint, 2.6);
-    yield 4.2;
-    this.think(THOUGHTS.handInside, 3.4);
-    this.st.weather.hush = 0.8;
-    yield 4;
-    this.st.weather.hush = 0;
-    this.st.dread = 0;
-    if (this.lensDone[0]) this.finish('lens');
-    else this.refreshObjective();
+    const st = this.st;
+    const pane = this.props.pane;
+    const outside = Math.hypot(this.local().x, this.local().z) > Lighthouse.LANTERN_R;
+    if (!this.printFound) {
+      if (outside) return;
+      this.props.handprint.visible = true;
+      yield* this.hands.go('pane');
+      yield* this.hands.wipe('Wipe the salt away');
+      st.dread = 0.25;
+      yield 0.4;
+      yield* this.hands.go({ eye: polar(SaltPane.ANGLE, 2.05, TOP + 1.58), look: SaltPane.at(HAND_U, HAND_V), fov: 44 }, 1.1);
+      this.think(THOUGHTS.handprint, 2.4);
+      yield 2.8;
+      this.think(THOUGHTS.handOut, 2.8);
+      this.printFound = true;
+      this.direct('Go round and wipe the hand off from outside', 'On the gallery', this.W(polar(SaltPane.ANGLE, 3.3, TOP + 1.4)));
+      yield* this.hands.done();
+      return;
+    }
+    if (!outside) return;
+    // Clear a minute ago from within, and white with salt from without
+    pane.salt();
+    pane.lit = 0.22;
+    st.weather.hush = 0.75;
+    yield* this.hands.go('paneOutside');
+    this.think(THOUGHTS.again, 2.6);
+    const face = { u: 0.33, v: 0.6 };
+    const at = SaltPane.at(face.u, face.v, 2.5);
+    this.other.place(this.W(V(at.x, TOP - 0.31, at.z)), this.W(polar(SaltPane.ANGLE, 6, TOP)));
+    this.other.mat.emissiveIntensity = 0.1;
+    this.other.headSpeed = 30;
+    this.other.lookToward(this.eye());
+    let seen = false;
+    yield* this.hands.wipe('Wipe the salt away', (p) => (seen = p.cleanAround(0.41, 0.63, 0.15) > 0.72));
+    if (!seen) yield 0.1;
+    // He has cleared the glass off its face himself
+    this.hands.drop();
+    st.weather.hush = 1;
+    st.dread = 0.7;
+    this.other.mat.emissiveIntensity = 1.5;
+    this.sfx('breath', this.eye(), 3, 10, 1.2);
+    // What is left on the glass before it is wiped off from within
+    for (let i = 0; i < 12; i++) {
+      const v = 0.86 - i * 0.045;
+      pane.wipe(i % 2 ? 0.26 : 0.56, v, i % 2 ? 0.56 : 0.26, v - 0.045);
+      yield 0.03;
+    }
+    const head = this.other.head.getWorldPosition(V(0, 0, 0));
+    const near = st.lighthouse.group.worldToLocal(head.clone()).add(V(0, 0.1, 0));
+    yield* this.hands.go({ eye: polar(SaltPane.ANGLE + 3, 3.62, TOP + 1.6), look: near, fov: 34 }, 0.9);
+    yield 0.8;
+    const t0 = st.elapsed;
+    while (st.elapsed - t0 < 0.42) {
+      const k = (st.elapsed - t0) / 0.42;
+      st.eyelids = Math.sin(k * Math.PI);
+      if (k > 0.45) {
+        this.other.hide();
+        this.props.handprint.visible = false;
+        pane.film = 0;
+      }
+      yield 0;
+    }
+    st.eyelids = 0;
+    this.other.mat.emissiveIntensity = 0;
+    yield 1.4;
+    this.finish('lens');
+    yield* this.hands.done();
+    st.dread = 0.35;
+    yield 6;
+    st.weather.hush = 0;
+    st.dread = 0.1;
   }
+
+  private printFound = false;
 
   private buildPapers(): void {
     const spots: Record<string, { pos: THREE.Vector3; size: THREE.Vector3; world?: boolean }> = {
@@ -814,50 +1053,47 @@ export class Director {
   }
 
   private buildStoreWork(): void {
-    const todo = this.open('store') || (this.has('store') && !this.done.has('store'));
-    if (!todo) return;
-    const task = (id: string, pos: THREE.Vector3, size: THREE.Vector3, prompt: string, seconds: number, sound: string, then: () => void) => {
-      let fin = false;
-      let t = 9;
-      const step: HoldStep = {
-        seconds,
-        onStart: () => {
-          t = 9;
-        },
-        onTick: (_p, dt) => {
-          t += dt;
-          if (t > 0.8) {
-            t = 0;
-            this.sfx(sound, this.W(pos), -8);
-          }
-        },
-        onDone: () => {
-          fin = true;
+    if (!this.has('store') || this.done.has('store')) {
+      // He has it in his hand, or it is standing by the tank
+      if (this.has('store') && this.has('oil') && !this.done.has('oil')) {
+        this.carrying = 'oil';
+        this.st.setCarried(this.props.oilCan);
+        this.props.oilCan.visible = true;
+      } else if (this.has('oil') || this.day > 2) {
+        this.props.oilCan.position.set(1.52, TOP + 0.004, 0.36);
+        this.props.oilCan.rotation.set(0, 0.5, 0);
+        this.props.oilCan.visible = true;
+      }
+      return;
+    }
+    const pick = (id: string, pos: THREE.Vector3, size: THREE.Vector3, prompt: string, then: () => void) => {
+      let taken = false;
+      this.storeSpot = this.W(pos);
+      this.station({
+        id,
+        pos,
+        size,
+        prompt: () => (!taken && this.open('store') ? prompt : null),
+        press: () => {
+          taken = true;
+          this.sfx('wind_clack', this.W(pos), -10);
           then();
         },
-      };
-      this.station({ id, pos, size, prompt: () => (!fin && this.open('store') ? prompt : null), hold: () => step });
+      });
     };
 
-    if (this.day === 2) {
-      let left = 3;
-      const one = () => {
-        left -= 1;
-        if (left === 0) this.finish('store');
-      };
-      task('sacks', S(1.95, 0.6, 0.35), V(1.5, 1.4, 1.9), 'Stack the sacks', 2.2, 'bed', one);
-      task('casks', S(-2.15, 0.6, 1.5), V(1.3, 1.3, 1.5), 'Right the casks', 2.2, 'wind_clack', one);
-      task('shelf', S(0, 1.1, -2.1), V(1.8, 1.8, 0.7), 'Straighten the shelf', 2.0, 'ratchet', one);
-    } else if (this.day === 4) {
+    if (this.day === 4) {
       const crate = this.props.crate;
       const place = this.st.lighthouse.group.worldToLocal(this.martinSpot().clone().add(this.crateOffset()));
       crate.position.copy(place);
       crate.rotation.set(0, 0.5, 0);
       crate.visible = true;
-      task('crate', place.clone().add(V(0, 0.25, 0)), V(0.8, 0.9, 0.8), 'Pick up the crate', 0.7, 'wind_clack', () => {
+      const down = S(-0.75, 0.01, -1.35);
+      pick('crate', place.clone().add(V(0, 0.25, 0)), V(0.8, 0.9, 0.8), 'Pick up the crate', () => {
         this.carrying = 'crate';
         this.st.setCarried(crate);
-        this.st.objective = 'Carry the crate down to the store';
+        this.storeSpot = this.W(down.clone().add(V(0, 0.6, 0)));
+        this.st.objectiveAt = 'Down the stone stair';
       });
       this.station({
         id: 'crate_down',
@@ -868,22 +1104,22 @@ export class Director {
           this.st.setCarried(null);
           this.carrying = null;
           this.st.lighthouse.group.add(crate);
-          crate.position.copy(S(-0.75, 0.01, -1.35));
+          crate.position.copy(down);
           crate.rotation.set(0, 0.15, 0);
-          this.sfx('door_close', this.W(crate.position), -8);
+          this.sfx('set_down', this.W(crate.position), -4);
           this.finish('store');
         },
       });
-    } else if (this.day === 5) {
+    } else if (this.day === 2 || this.day === 5) {
       const can = this.props.oilCan;
       can.position.copy(S(-5.25, 0.002, -0.95));
       can.rotation.set(0, 0.6, 0);
       can.visible = true;
-      task('can', S(-5.25, 0.25, -0.95), V(0.7, 0.8, 0.7), 'Take the oil', 0.8, 'wind_clack', () => {
+      pick('can', S(-5.25, 0.25, -0.95), V(0.8, 0.9, 0.8), 'Take the oil can', () => {
         this.carrying = 'oil';
         this.st.setCarried(can);
         this.finish('store');
-        this.scenes.run(this.faceInTheStore(), 'other');
+        if (this.day === 5) this.scenes.run(this.faceInTheStore(), 'other');
       });
     }
   }
@@ -906,6 +1142,7 @@ export class Director {
   private *playCylinder(): Scene {
     const horn = () => this.props.hornMouth();
     const first = this.open('cylinder');
+    this.cylinderHeard = true;
     this.props.phonographTurning = true;
     this.sfx('ratchet', horn(), -6);
     yield 0.6;
@@ -921,41 +1158,46 @@ export class Director {
 
   private *readGlass(): Scene {
     const st = this.st;
-    const p = this.W(Lighthouse.BAROMETER_POS);
-    st.controls = 'none';
-    st.player.fov = 30;
-    this.sfx('wind_clack', p, -14);
-    const t0 = st.elapsed;
-    while (st.elapsed - t0 < 1.1) {
-      st.player.turnToward(p, 0.12);
-      yield 0;
-    }
     const d = this.script;
-    this.think(`${d.glass.toFixed(1)} inches. ${d.glassNote}`, 2.6);
-    yield 2.3;
-    st.player.fov = st.player.baseFov;
-    st.controls = 'free';
-    if (this.open('baro')) this.finish('baro');
-  }
-
-  private *lightLamp(): Scene {
-    const st = this.st;
-    const at = this.W(V(0, TOP + 1.6, 0));
-    this.sfx('lamp_light', at, 0);
-    yield 0.95;
-    st.lighthouse.setLamp(true);
-    st.lighthouse.setClockworkSpinning(true);
-    if (this.day !== LAST_DAY) st.setMood('dusk', 34);
-    yield 1.2;
-    this.sfx('wind_clack', at, -8);
-    this.finish('light');
+    const from = d.glass + (this.day === 2 ? 1.1 : 0.45);
+    let shown = from;
+    let want = from;
+    const needle = function* (this: Director): Scene {
+      let last = st.elapsed;
+      for (;;) {
+        const dt = st.elapsed - last;
+        last = st.elapsed;
+        shown += (want - shown) * Math.min(1, dt * 3.2);
+        // It shivers as it falls
+        st.lighthouse.setBarometerPressure((shown + Math.sin(st.elapsed * 31) * 0.02 * Math.min(1, Math.abs(want - shown) * 8)) * 33.864);
+        yield 0;
+      }
+    }.bind(this);
+    const face = Lighthouse.BAROMETER_POS;
+    const inward = face.clone().setY(0).normalize().negate();
+    yield* this.hands.go({ eye: face.clone().addScaledVector(inward, 0.62).add(V(0, 0.05, 0)), look: face, fov: 40 }, 0.6);
+    this.scenes.run(needle(), 'needle');
+    yield* this.hands.tap('Tap the glass', face.clone().addScaledVector(inward, 0.07).add(V(0, -0.02, 0)), 'tap_glass', (n) => {
+      want = from + (d.glass - from) * Math.min(1, n / 3);
+      return n >= 3;
+    });
+    yield 1.1;
+    this.think(d.glassNote, 2.8);
+    yield 1.7;
+    this.scenes.stop('needle');
+    st.lighthouse.setBarometerPressure(d.glass * 33.864);
+    this.finish('baro');
+    yield* this.hands.done();
   }
 
   private *soundHorn(): Scene {
     const st = this.st;
     const at = this.W(polar(StoryProps.HORN_ANGLE, 4.6, TOP + 1.4));
-    this.sfx('foghorn', at, 5, 60, 6);
-    yield 7;
+    yield* this.hands.go('horn');
+    this.scenes.run(this.whenPulled(() => this.sfx('foghorn', at, 5, 60, 6)), 'pulled');
+    yield* this.hands.pull('Drag down to pull the chain');
+    yield* this.hands.done();
+    yield 2;
     if (this.day === 13) {
       st.weather.hush = 1;
       yield 3.2;
@@ -974,6 +1216,13 @@ export class Director {
       st.weather.hush = 0;
     }
     this.finish('horn');
+  }
+
+  /** The chain is right down the moment the hint goes away. */
+  private *whenPulled(then: () => void): Scene {
+    yield () => this.st.work !== null;
+    yield () => this.st.work === null;
+    then();
   }
 
   private *telescope(): Scene {
@@ -1027,7 +1276,7 @@ export class Director {
 
     let held = 0;
     let found = false;
-    const t0 = st.elapsed;
+    let t0 = st.elapsed;
     let last = st.elapsed;
     const centred = () => {
       if (!subject) return false;
@@ -1043,7 +1292,12 @@ export class Director {
         // After a while his own hand steadies toward it.
         if (st.elapsed - t0 > 11) pl.turnToward(subject, Math.min(1, dt * 0.55));
       }
-      if (out && (!wanted || st.elapsed - t0 > 1)) break;
+      if (out && !subject) break;
+      if (out) {
+        // He would leave it, but his eye has caught on something
+        out = false;
+        t0 = Math.min(t0, st.elapsed - 11);
+      }
       yield 0;
     }
     if (found && figure) {
@@ -1143,22 +1397,29 @@ export class Director {
       yield 2.4;
     }
     yield 0.7;
+    let reply = sig.reply;
+    let answer = sig.answer;
+    if (sig.replies) {
+      yield* this.choose(sig.replies[0].reply, sig.replies[1].reply);
+      ({ reply, answer } = sig.replies[this.picked]);
+      yield 0.3;
+    }
     let down = false;
-    st.signal = { ...st.signal!, outgoingFull: sig.reply, sending: true };
+    st.signal = { ...st.signal!, outgoingFull: reply, sending: true };
     st.capture = { press: () => (down = true), release: () => (down = false) };
     let i = 0;
-    while (i < sig.reply.length) {
+    while (i < reply.length) {
       yield () => down;
-      const ch = sig.reply[i++];
-      st.signal = { ...st.signal!, outgoing: sig.reply.slice(0, i) };
+      const ch = reply[i++];
+      st.signal = { ...st.signal!, outgoing: reply.slice(0, i) };
       if (ch !== ' ') this.sfx('shutter', lampAt, -6);
       yield 0.11;
     }
     st.capture = { press: () => undefined };
     st.signal = { ...st.signal!, sending: false };
     yield 1.9;
-    if (sig.answer) {
-      yield* receive(sig.answer, 'answer');
+    if (answer) {
+      yield* receive(answer, 'answer');
       if (this.day === 13) {
         st.weather.hush = 1;
         st.dread = 0.85;
@@ -1166,12 +1427,18 @@ export class Director {
         const back = st.player.camera.getWorldDirection(new THREE.Vector3()).negate().setY(0).normalize();
         this.sfx('breath', this.eye().clone().addScaledVector(back, 0.7), 4, 10, 1.2);
         yield 1.6;
-      } else yield 2;
+      } else yield 2.4;
+      if (sig.then) {
+        st.signal = { incoming: '', outgoing: '', outgoingFull: '', answer: '', sending: false };
+        yield 0.6;
+        yield* receive(sig.then, 'incoming');
+        yield 2.4;
+      }
     } else {
       // Day nine. Nobody is going to answer that.
       yield 3.4;
     }
-    if (day) st.setMood('day', 9);
+    if (day && this.day !== 3) st.setMood('day', 9);
     mat.opacity = 0;
     st.signal = null;
     st.capture = null;
@@ -1185,10 +1452,27 @@ export class Director {
     st.dread = this.day >= 13 ? 0.35 : 0.1;
   }
 
+  private picked: 0 | 1 = 0;
+
+  /** Puts two lines before him and waits. The answer is left in `picked`. */
+  private *choose(a: string, b: string): Scene {
+    let made = false;
+    this.st.choice = {
+      options: [a, b],
+      pick: (i) => {
+        this.picked = i;
+        made = true;
+      },
+    };
+    yield () => made;
+    this.st.choice = null;
+  }
+
   private *writeLog(): Scene {
     const st = this.st;
     const d = this.script;
-    const body = d.log;
+    const pre = Boolean(d.logPrewritten);
+    let body = logText(this.day, pre ? this.choices : {});
     st.controls = 'none';
     void AudioEngine.play('log', -8);
     st.page = {
@@ -1196,41 +1480,43 @@ export class Director {
       heading: `Eilean Mòr Light. Day ${this.day}.`,
       body,
       tail: d.logTail ?? '',
-      shown: d.logPrewritten ? body.length : 0,
+      shown: pre ? body.length : 0,
       tailShown: 0,
-      hint: d.logPrewritten ? '' : 'Hold to write',
+      hint: '',
     };
-    let down = false;
     let pressed = false;
-    st.capture = {
-      press: () => {
-        down = true;
-        pressed = true;
-      },
-      release: () => (down = false),
-    };
+    st.capture = { press: () => (pressed = true) };
+    const write = function* (this: Director, from: number): Scene {
+      let shown = from;
+      let last = st.elapsed;
+      pressed = false;
+      void this.loopUi('pen', -9);
+      while (shown < body.length) {
+        shown = pressed ? body.length : Math.min(body.length, shown + (st.elapsed - last) * 38);
+        last = st.elapsed;
+        st.page = { ...st.page!, body, shown: Math.floor(shown) };
+        yield 0;
+      }
+      this.endLoop('pen', 0.1);
+    }.bind(this);
     if (d.logPrewritten) {
       st.weather.hush = 1;
       st.dread = 0.6;
       yield 4.5;
       st.page = { ...st.page, hint: 'Close the book' };
     } else {
-      let shown = 0;
-      let last = st.elapsed;
-      let scratching = false;
-      while (shown < body.length) {
-        const dt = st.elapsed - last;
-        last = st.elapsed;
-        if (down) shown = Math.min(body.length, shown + dt * 30);
-        if (down !== scratching) {
-          scratching = down;
-          if (down) void this.loopUi('pen', -9);
-          else this.endLoop('pen', 0.08);
-        }
-        if (Math.floor(shown) !== st.page!.shown) st.page = { ...st.page!, shown: Math.floor(shown) };
-        yield 0;
+      yield 0.3;
+      yield* write(0);
+      if (d.choice) {
+        yield 0.3;
+        const n = body.length;
+        st.capture = null;
+        yield* this.choose(...d.choice.options);
+        this.choices[this.day] = this.picked;
+        st.capture = { press: () => (pressed = true) };
+        body = logText(this.day, this.choices);
+        yield* write(n);
       }
-      this.endLoop('pen', 0.1);
       st.page = { ...st.page!, shown: body.length, hint: '' };
       if (d.logTail) {
         // The pen is lying on the desk.
@@ -1289,21 +1575,21 @@ export class Director {
     st.weather.hush = 0.85;
     yield 0.7;
     if (!this.diary.includes(this.day)) this.diary.push(this.day);
-    const d = this.script;
-    st.page = { kind: 'diary', heading: `Day ${this.day}`, body: d.diary, tail: '', shown: 0, tailShown: 0, hint: '' };
+    const diary = diaryText(this.day, this.choices);
+    st.page = { kind: 'diary', heading: `Day ${this.day}`, body: diary, tail: '', shown: 0, tailShown: 0, hint: '' };
     let pressed = false;
     st.capture = { press: () => (pressed = true) };
     void this.loopUi('pen', -20);
     let shown = 0;
     let last = st.elapsed;
-    while (shown < d.diary.length && !pressed) {
+    while (shown < diary.length && !pressed) {
       shown += (st.elapsed - last) * 52;
       last = st.elapsed;
-      st.page = { ...st.page!, shown: Math.min(d.diary.length, Math.floor(shown)) };
+      st.page = { ...st.page!, shown: Math.min(diary.length, Math.floor(shown)) };
       yield 0;
     }
     this.endLoop('pen', 0.1);
-    st.page = { ...st.page!, shown: d.diary.length, hint: 'Sleep' };
+    st.page = { ...st.page!, shown: diary.length, hint: 'Sleep' };
     pressed = false;
     yield () => pressed;
     st.capture = null;
@@ -1313,6 +1599,7 @@ export class Director {
       yield* this.nightOf(this.day);
       return;
     }
+    if (this.day === 1) yield* this.windingInTheNight();
     yield* this.startDay(this.day + 1);
   }
 
@@ -1333,6 +1620,7 @@ export class Director {
     st.lighthouse.setClockworkSpinning(true);
     st.lantern = 'off';
     st.objective = '';
+    st.objectiveAt = '';
     AudioEngine.warm(['knock', 'lamp_out', 'step_bare1', 'step_bare2', 'step_bare3', 'creak1', 'creak2', 'breath']);
     st.teleport(this.W(V(0.1, 0.1, -4.9)), st.island.towerYaw() + Math.PI, 0.1);
     st.player.eye = this.W(V(-0.72, 0.98, -5.45));
@@ -1379,7 +1667,7 @@ export class Director {
     yield* this.getUp();
     st.lantern = 'free'; // it hangs by the bed; lighting it is up to him
     this.relighting = true;
-    st.objective = TASK_TITLES.relight;
+    this.direct(TASK_TITLES.relight, TASK_PLACES.relight, this.W(V(0, TOP + 1.5, 0)));
     this.scenes.run(this.circling(), 'circling');
 
     // Halfway up, the front door opens on its own.
@@ -1401,19 +1689,14 @@ export class Director {
     yield () => this.mayReturnToBed;
   }
 
-  /** After the match: the light comes back and with it the weather. */
-  private *relit(): Scene {
+  /** The light comes back and with it the weather. */
+  private relit(): void {
     const st = this.st;
-    this.relighting = false;
     this.scenes.stop('main');
-    this.sfx('lamp_light', this.W(V(0, TOP + 1.6, 0)), 0);
-    yield 0.95;
-    st.lighthouse.setLamp(true);
-    st.lighthouse.setClockworkSpinning(true);
     st.weather.hush = 0;
     st.dread = 0.12;
     this.mayReturnToBed = true;
-    st.objective = 'Go back to bed';
+    this.direct('Go back to bed', '', this.W(V(-0.83, 0.8, -4.95)));
   }
 
   private *flameTo(v: number, seconds: number): Scene {
@@ -1457,7 +1740,7 @@ export class Director {
     yield 1.6;
     yield* this.getUp();
     st.lantern = 'free';
-    st.objective = TASK_TITLES.investigate;
+    this.direct(TASK_TITLES.investigate, '', this.W(V(0, TOP + 1.2, 0)));
 
     yield () => this.local().y > 5.6;
     lh.setSconces(0);
@@ -1494,7 +1777,7 @@ export class Director {
     st.weather.hush = 0.2;
     this.mayReturnToBed = true;
     yield 3.4;
-    st.objective = 'Go back to bed';
+    this.direct('Go back to bed', '', this.W(V(-0.83, 0.8, -4.95)));
     // The bedroom door is ajar again by the time he is down.
     yield () => this.local().y < 3.2;
     if (!lh.bedroomDoor.isOpen) lh.bedroomDoor.setOpen(true, true);
@@ -1533,13 +1816,15 @@ export class Director {
     const d = this.day;
     const lit = done.includes('light');
 
-    if (d === 2 && !done.includes('store')) {
-      lh.stairDoor.setOpen(true, false);
-      lh.store.door.setOpen(true, false);
-      p.addPrints([V(0, FLOOR, 2.6), V(0.3, FLOOR, 1.0), V(1.4, FLOOR, 0.15), V(2.6, FLOOR, 0), V(4.1, FLOOR, -0.1)]);
-      this.scenes.run(this.openStore(), 'beat');
-    }
-    if (d === 3 && !lit) this.scenes.run(this.chairTurns(), 'beat');
+    this.unread = false;
+    this.stalled = false;
+    this.printFound = false;
+    this.behindHim = null;
+    if (d > 1 && d !== 4) lh.setClockworkSpinning(true);
+    if (d === 1) this.scenes.run(this.dayOne(), 'beat');
+    if (d === 2 && !done.includes('oil')) this.scenes.run(this.twoStrokes(), 'beat');
+    if (d === 2 && lit && !done.includes('watch')) this.scenes.run(this.lightOnTheLanding(), 'beat');
+    if (d === 3 && lit && !done.includes('watch')) this.scenes.run(this.worksStop(), 'beat');
     if ((d === 4 || d === 7) && !done.includes('martin')) this.realVisit(d);
     if (d === 9 && !done.includes('martin')) this.scenes.run(this.falseVisitNine(), 'beat');
     if (d === 9 && done.includes('martin') && !done.includes('store')) this.scenes.run(this.nothingWasBrought(), 'beat');
@@ -1569,32 +1854,553 @@ export class Director {
     if (this.day === 9 && t === 'martin') this.scenes.run(this.nothingWasBrought(), 'beat');
     if (this.day === 13 && t === 'light') this.scenes.run(this.followedDown(), 'beat');
     if (this.day === LAST_DAY && t === 'log') this.scenes.run(this.relief(), 'main');
-    if (this.day === 1 && t === 'light') {
-      this.scenes.run(this.firstLight(), 'beat');
+    if (this.day === 2 && t === 'light') this.scenes.run(this.lightOnTheLanding(), 'beat');
+    if (this.day === 3 && t === 'light') this.scenes.run(this.worksStop(), 'beat');
+  }
+
+  /** In the middle of his view, whatever may stand between: for things too large or too far to be hidden by a rail. */
+  private faces(p: THREE.Vector3, deg: number): boolean {
+    const d = p.clone().sub(this.eye()).normalize();
+    return this.st.player.camera.getWorldDirection(V(0, 0, 0)).dot(d) > Math.cos((deg * Math.PI) / 180);
+  }
+
+  private onGallery(): boolean {
+    const l = this.local();
+    return l.y > TOP - 0.6 && Math.hypot(l.x, l.z) > Lighthouse.LANTERN_R + 0.1;
+  }
+
+  private spiral(from: number, to: number): THREE.Vector3[] {
+    const out: THREE.Vector3[] = [];
+    const s = to > from ? 15 : -15;
+    for (let t = from; s > 0 ? t < to : t > to; t += s) out.push(this.W(polar(Lighthouse.stairAngle(t), 2.24, Math.min(TOP, Lighthouse.stairY(t)))));
+    out.push(this.W(polar(Lighthouse.stairAngle(to), 2.24, Math.min(TOP, Lighthouse.stairY(to)))));
+    return out;
+  }
+
+  private speaking = false;
+
+  /** Says a line as soon as the last one is out of his mouth. */
+  private *sayNext(id: VoiceId): Scene {
+    yield () => !this.speaking;
+    this.speaking = true;
+    yield* this.say(id, 'Martin', () => this.martin.eyeWorld());
+    this.speaking = false;
+  }
+
+  /**
+   * Martin walks a path. With `waits` he goes at the player's pace and stops for him; without, he simply goes.
+   * `at` runs as he sets off from a point of the path.
+   */
+  private *walkMartin(path: THREE.Vector3[], waits: boolean, at: Record<number, () => void> = {}, until?: () => boolean): Scene {
+    const st = this.st;
+    const m = this.martin;
+    let v = 0;
+    let stepT = 0;
+    let last = st.elapsed;
+    let i = 0;
+    at[0]?.();
+    while (i < path.length - 1) {
+      const dt = st.elapsed - last;
+      last = st.elapsed;
+      const d = this.distTo(m.root.position);
+      const want = !waits ? 1.75 : d < 2.4 ? 3.5 : d < 4.2 ? 2.7 : d < 6.5 ? 1.7 : 0;
+      v += (want - v) * Math.min(1, dt * 3.5);
+      m.walking = v > 0.25;
+      m.pace = 0.6 + v * 0.3;
+      const to = path[i + 1];
+      const dir = to.clone().sub(m.root.position);
+      const len = dir.length();
+      const go = v * dt;
+      if (len <= go + 0.02) {
+        m.root.position.copy(to);
+        i += 1;
+        at[i]?.();
+      } else m.root.position.addScaledVector(dir, go / len);
+      const yaw = Math.atan2(dir.x, dir.z);
+      const dy = Math.atan2(Math.sin(yaw - m.root.rotation.y), Math.cos(yaw - m.root.rotation.y));
+      m.root.rotation.y += dy * Math.min(1, dt * 6);
+      if (this.speaking || !m.walking) m.lookToward(this.eye());
+      else m.lookAhead();
+      stepT += dt * (0.4 + v * 0.38);
+      if (stepT > 0.62 && m.walking) {
+        stepT = 0;
+        const l = st.lighthouse.group.worldToLocal(m.root.position.clone());
+        const inside = Math.hypot(l.x, l.z) < Lighthouse.R_IN + 0.2;
+        this.sfx(inside ? `step_stone${1 + (i % 3)}` : `step_wood${1 + (i % 2)}`, m.root.position, -9, 24);
+      }
+      if (until?.()) break;
+      yield 0;
     }
-    if (this.day === 5 && t === 'store') st.objective = 'Carry the oil up to the lamp';
+    m.walking = false;
   }
 
-  private *firstLight(): Scene {
-    yield 3.5;
-    this.think('Twenty miles.', 3);
+  /**
+   * The first day. Martin walks him up and shows him the work: he wipes, winds, chalks and lights with his own
+   * hands, once, with somebody beside him. Everything that goes wrong afterwards goes wrong with one of these.
+   */
+  private *dayOne(): Scene {
+    const st = this.st;
+    const lh = st.lighthouse;
+    const m = this.martin;
+    const post = this.W(polar(-80, 2.16, TOP + 0.004));
+    const attend = () => {
+      if (m.walking) return;
+      const p = this.eye();
+      const a = Math.atan2(p.x - m.root.position.x, p.z - m.root.position.z) - m.root.rotation.y;
+      const dy = Math.atan2(Math.sin(a), Math.cos(a));
+      m.root.rotation.y += dy * 0.035;
+      m.lookToward(p);
+    };
+    if (!this.done.has('martin')) {
+      const w = st.island.walkPoints();
+      const start = w[0].clone().lerp(w[1], 0.45);
+      this.mooredBoat(true);
+      m.place(start, st.player.position);
+      this.lead = () => m.eyeWorld().add(V(0, 0.42, 0));
+      yield () => st.controls === 'free';
+      yield 0.9;
+      const door = this.W(V(0, FLOOR, 5.0));
+      const path = [start, ...w.slice(1), door, this.W(V(0, FLOOR, 3.6)), this.W(V(-0.1, FLOOR, 2.6)), ...this.spiral(2, STAIR_END), post];
+      const n = w.length; // index of `door` in the path
+      const say = (id: VoiceId) => () => this.scenes.run(this.sayNext(id));
+      yield* this.walkMartin(path, true, {
+        0: say('d1_1'),
+        2: say('d1_2'),
+        [n - 1]: say('d1_3'),
+        [n]: () => lh.entranceDoor.setOpen(true, true),
+        [n + 5]: say('d1_4'),
+      });
+      this.scenes.run(this.keepDoing(attend), 'martinHead');
+      yield () => this.local().y > TOP - 0.5;
+      this.finish('martin');
+      yield () => !this.speaking;
+    } else if (!this.done.has('light')) {
+      m.place(post, this.W(V(0, TOP, 0)));
+      this.scenes.run(this.keepDoing(attend), 'martinHead');
+    }
+
+    if (!this.done.has('lens')) {
+      this.scenes.run(this.sayNext('d1_5'));
+      yield () => this.done.has('lens');
+      yield 0.3;
+      yield* this.sayNext('d1_6');
+    }
+    if (!this.done.has('clock')) {
+      if (!this.scenes.isRunning('main')) this.scenes.run(this.sayNext('d1_7'));
+      yield () => this.done.has('clock');
+    }
+    if (!this.done.has('light')) {
+      yield () => st.controls === 'free';
+      this.scenes.run(this.sayNext('d1_10'));
+      yield () => this.done.has('light');
+      this.direct('', '', null);
+      yield 1.2;
+      yield* this.sayNext('d1_11');
+      yield* this.sayNext('d1_12');
+      this.scenes.run(this.sayNext('d1_13'));
+      yield 2.2;
+      this.refreshObjective();
+      this.scenes.stop('martinHead');
+      m.lookAhead();
+      yield* this.walkMartin([m.root.position.clone(), ...this.spiral(STAIR_END, 300)], false, {}, () => {
+        const y = lh.group.worldToLocal(m.root.position.clone()).y;
+        return (y < TOP - 2.4 && !this.seesFigure(m, 60, 12)) || this.onGallery();
+      });
+      m.hide();
+    }
+    if (!this.done.has('watch')) {
+      m.hide();
+      this.scenes.stop('boat');
+      st.setMood('night', 70);
+      const t0 = st.elapsed;
+      yield () => this.onGallery() || st.elapsed - t0 > 40;
+      this.scenes.run(this.boatLeaves(), 'leaving');
+      this.sight = true;
+      this.lead = () => this.boat.position.clone();
+      const t1 = st.elapsed;
+      let held = 0;
+      let last = st.elapsed;
+      yield () => {
+        const dt = st.elapsed - last;
+        last = st.elapsed;
+        if (this.onGallery() && this.faces(this.boat.position, 24)) held += dt;
+        return held > 3 || st.elapsed - t1 > 34;
+      };
+      if (held > 3) this.think('He is still looking back.', 3);
+      yield 4;
+      this.finish('watch');
+    }
   }
 
-  private *openStore(): Scene {
-    const door = this.st.lighthouse.store.door;
-    yield () => this.sees(door.worldCentre(), 30, 7);
+  /**
+   * The first night. He lies and listens to the clock he wound. It runs down and stops, and the light stops with it,
+   * laid across his wall; and then somebody winds it, exactly as he did.
+   */
+  private *windingInTheNight(): Scene {
+    const st = this.st;
+    const lh = st.lighthouse;
+    st.controls = 'none';
+    st.fade(1, 0);
+    st.setMood('night', 0);
+    st.setWeather(0.7, 0.05, 0.12);
+    lh.setLamp(true);
+    lh.setClockworkSpinning(true);
+    lh.bedroomDoor.setOpen(true, false);
+    lh.setSconces(0.35);
+    st.lantern = 'off';
+    st.objective = '';
+    st.objectiveAt = '';
+    st.weather.hush = 0.55;
+    this.tickLoud = 0.6;
+    st.teleport(this.W(V(0.1, 0.1, -4.9)), st.island.towerYaw() + Math.PI, 0.1);
+    st.player.eye = this.W(V(-0.72, 0.98, -5.45));
+    st.player.yaw = st.island.towerYaw() + Math.PI - 0.75;
+    st.player.setPitch(0.08);
+    yield 1.4;
+    st.eyelids = 1;
+    st.fade(0, 0.3);
+    this.scenes.run(this.wake(), 'wake');
+    st.controls = 'look';
+    yield 6.5;
+    const t0 = st.elapsed;
+    yield () => lh.sweepLevel() > 0.75 || st.elapsed - t0 > 9;
+    // It drags, and stops
+    this.tickLoud = 1;
+    for (const r of [0.72, 0.5, 0.34]) {
+      this.tickRate = r;
+      yield 0.9 / r;
+    }
+    lh.setClockworkSpinning(false);
+    st.weather.hush = 1;
+    yield 4.6;
+    st.dread = 0.35;
+    yield* this.windingAbove(4);
+    lh.setClockworkSpinning(true);
+    this.tickRate = 1;
+    yield 4.4;
+    yield* this.closeEyes();
+    this.tickLoud = 0;
+    st.dread = 0;
+    yield 1.5;
+  }
+
+  /** Somebody at the crank, a floor or a tower away. */
+  private *windingAbove(turns: number, db = 5): Scene {
+    const at = this.W(V(-1.13, TOP + 0.8, 0.9));
+    for (let t = 0; t < turns; t++) {
+      for (let i = 0; i < 8; i++) {
+        this.sfx('ratchet', at, db, 80, 11);
+        this.st.lighthouse.turnLens(0.02);
+        yield 0.115 + 0.03 * Math.sin((i / 8) * Math.PI);
+      }
+      yield 0.34;
+    }
+    this.sfx('wind_clack', at, db + 3, 80, 11);
     yield 0.5;
-    this.think(THOUGHTS.storeAjar, 3);
   }
 
-  private *chairTurns(): Scene {
-    const lh = this.st.lighthouse;
-    // Only while he is at the top of the tower, and never in his sight.
-    yield () => this.done.has('light') && this.local().y > 9;
-    lh.setChair('facing_bedroom');
-    yield () => this.local().y < 2.2 && this.sees(lh.chair.getWorldPosition(V(0, 0, 0)).add(V(0, 0.6, 0)), 26, 5);
-    yield 0.8;
-    this.think(THOUGHTS.chair, 3.2);
+  /** Day two. One stroke for every winding; he wound it once. */
+  private *twoStrokes(): Scene {
+    this.unread = true;
+    const slate = this.W(V(-1.13, TOP + 1.16, 0.65));
+    yield () => this.local().y > TOP - 0.7;
+    this.st.weather.hush = 0.35;
+    this.direct('Look at the slate', 'On top of the clockwork', slate);
+  }
+
+  private *readSlate(): Scene {
+    const st = this.st;
+    yield* this.hands.go('slate', 0.9);
+    st.weather.hush = 0.8;
+    yield 1.5;
+    this.think('Two.', 2);
+    yield 2.4;
+    st.dread = 0.35;
+    this.think('I made one.', 2.6);
+    yield 2.9;
+    this.unread = false;
+    this.refreshObjective();
+    yield* this.hands.done();
+    st.weather.hush = 0;
+    st.dread = 0.05;
+  }
+
+  /**
+   * Day two, the gale. A lantern is burning on the landing. He may go down to it, and then he has left the lamp;
+   * or he may stay, and then it comes up to him.
+   */
+  private *lightOnTheLanding(): Scene {
+    const st = this.st;
+    const lh = st.lighthouse;
+    const w = st.island.walkPoints();
+    const spot = w[0].clone().lerp(w[1], 0.1);
+    const lamp = this.W(V(0, TOP + 1.5, 0));
+    st.setMood('night', 16);
+    st.setWeather(0.55, 0.6, 0.85);
+    yield () => st.controls === 'free';
+    this.props.setStray(spot, 3.8);
+    this.sight = true;
+    this.lead = () => (this.onGallery() ? spot.clone().add(V(0, 0.4, 0)) : this.W(polar(-8, 3.5, TOP + 1.2)));
+    const shine = V(0, 0, 0);
+    const t0 = st.elapsed;
+    yield () => (this.onGallery() && this.faces(this.props.stray.group.getWorldPosition(shine), 22)) || st.elapsed - t0 > 60;
+    yield 1.6;
+    this.think('There is a light on the landing.', 3);
+    yield 3.6;
+    this.think('No boat could land in this.', 3);
+    yield 2.2;
+    this.direct('Go down to the light on the landing, or stay by the lamp', 'Your choice', spot.clone().add(V(0, 0.4, 0)));
+
+    let taken = false;
+    this.station({
+      id: 'stray',
+      pos: spot.clone().add(V(0, 0.2, 0)),
+      size: V(0.9, 0.9, 0.9),
+      world: true,
+      prompt: () => (!taken && this.props.stray.group.visible ? 'Pick up the lantern' : null),
+      press: () => (taken = true),
+    });
+    let aloft = 0;
+    let last = st.elapsed;
+    yield () => {
+      const dt = st.elapsed - last;
+      last = st.elapsed;
+      const h = this.local().y;
+      aloft = h > TOP - 1 ? aloft + dt : h < 2 ? 0 : aloft;
+      this.props.setStray(spot, THREE.MathUtils.clamp((this.distTo(spot) - 3) * 0.11, 0, 3.8));
+      return taken || aloft > 16;
+    };
+
+    if (taken) {
+      this.props.setStray(null);
+      void AudioEngine.play('rag', -6);
+      this.think('It is one of ours.', 2.8);
+      yield 2.6;
+      st.weather.hush = 0.75;
+      yield 1.1;
+      this.sfx('lamp_out', this.W(V(0, TOP, 0)), 9, 120, 24);
+      lh.setLamp(false, 0.5);
+      lh.setClockworkSpinning(false);
+      st.dread = 0.5;
+      this.relighting = true;
+      this.direct(TASK_TITLES.relight, TASK_PLACES.relight, lamp);
+      lh.setSconces(0);
+      yield 2;
+      st.weather.hush = 0.15;
+      // Half way up the stair he can hear that there is no need to hurry
+      yield () => lh.isIndoors(st.player.position) && this.local().y > 5;
+      st.weather.hush = 1;
+      st.dread = 0.7;
+      yield* this.windingAbove(4, 6);
+      this.props.setTally(this.stroke, 3);
+      lh.setClockworkSpinning(true);
+      yield () => !this.relighting;
+    } else {
+      // It has got tired of waiting. From the rail he can see the whole walk, if he leans out over it.
+      this.props.setStray(null);
+      yield 1.4;
+      this.think('It has gone from the landing.', 2.6);
+      yield 1.2;
+      let leaning = false;
+      const rail = polar(-8, 3.75, TOP + 1.1);
+      this.station({
+        id: 'rail',
+        pos: rail,
+        size: V(1.1, 1.2, 1.1),
+        prompt: () => (leaning ? null : 'Lean over the rail'),
+        press: () => (leaning = true),
+      });
+      this.direct('Look over the rail', 'Outside the lamp room', this.W(rail));
+      const waiting = st.elapsed;
+      yield () => leaning || st.elapsed - waiting > 25;
+      if (leaning) yield* this.lampOnTheStair(w);
+      leaning = true;
+      this.props.setStray(null);
+      this.direct('', '', null);
+      yield 1.6;
+      st.weather.hush = 0.85;
+      this.sfx('door_close', lh.entranceDoor.worldCentre(), 6, 60, 10);
+      st.dread = 0.55;
+      yield 4;
+      this.sfx('lamp_out', lamp, 2, 40, 6);
+      lh.setLamp(false, 0.5);
+      lh.setClockworkSpinning(false);
+      st.weather.hush = 1;
+      this.relighting = true;
+      this.direct(TASK_TITLES.relight, TASK_PLACES.relight, lamp);
+      this.behindHim = () => this.visitor();
+      yield () => !this.relighting;
+    }
+    this.finish('watch');
+    st.weather.hush = 0.3;
+    st.dread = 0.25;
+    lh.setSconces(1);
+    yield 12;
+    st.weather.hush = 0;
+    st.dread = 0.05;
+  }
+
+  /** He hangs out over the rail, and it comes up toward him from bend to bend. */
+  private *lampOnTheStair(w: THREE.Vector3[]): Scene {
+    const st = this.st;
+    const over = { eye: polar(-6, 4.42, TOP + 1.5), look: V(0.6, -3, 11.5), fov: 46 };
+    yield* this.hands.go(over, 1.5);
+    st.player.sway = 1;
+    st.weather.hush = 0.5;
+    st.dread = 0.3;
+    const stops = [w[1], w[1].clone().lerp(w[2], 0.75), w[3], w[4], w[4].clone().lerp(w[5], 0.6), w[5].clone().lerp(w[6], 0.5), w[6], w[7], this.W(V(0.1, FLOOR, 5.4))];
+    const feet = new THREE.Object3D();
+    st.scene.add(feet);
+    for (const [i, p] of stops.entries()) {
+      // Seen only when it stands still
+      this.props.setStray(p, 2.6 - i * 0.12);
+      if (i > 0) void AudioEngine.play('lamp_out', -16);
+      st.island.snuffStairBelow(p.y + 2.4);
+      feet.position.copy(p).add(V(0, 0.5, 0));
+      st.player.lendLight(feet, 0, 9);
+      yield i === stops.length - 1 ? 1.9 : 1.15;
+      this.props.setStray(null);
+      st.player.lendLight(null);
+      yield 0.5;
+    }
+    feet.removeFromParent();
+    yield 0.5;
+    this.think('It is at the door.', 2.6);
+    yield* this.hands.done();
+  }
+
+  /** While he is busy with the match: the clock is wound, a stroke is chalked and a lantern set down. */
+  private *visitor(): Scene {
+    yield 0.7;
+    yield* this.windingAbove(3, -4);
+    this.props.setTally(this.stroke, 3);
+    this.st.lighthouse.setClockworkSpinning(true);
+    this.props.setStray(this.W(polar(-52, 2.1, TOP + 0.004)));
+    this.sfx('set_down', this.W(polar(-52, 2.1, TOP)), -10);
+  }
+
+  /** Day three. A ship is coming, and the clock runs down. */
+  private *worksStop(): Scene {
+    const st = this.st;
+    const lh = st.lighthouse;
+    st.setMood('night', 12);
+    st.setWeather(0.8, 0, 0.12);
+    yield () => st.controls === 'free';
+    yield 4;
+    for (const r of [0.75, 0.5, 0.33]) {
+      this.tickRate = r;
+      yield 0.9 / r;
+    }
+    lh.setClockworkSpinning(false);
+    lh.setWound(0);
+    this.tickRate = 1;
+    st.weather.hush = 0.5;
+    this.props.shipLamps.visible = true;
+    this.placeShip(0);
+    yield 1.4;
+    void AudioEngine.play('horn', -15);
+    this.hear("[A steamer's horn]", 2.6);
+    this.stalled = true;
+    this.refreshObjective();
+  }
+
+  /** The steamer, on her way across the window in front of the clockwork. */
+  private placeShip(k: number): void {
+    const a = ((-44 + 50 * k) * Math.PI) / 180;
+    const s = this.props.shipLamps;
+    s.position.set(-1.05 + Math.sin(a) * 88, TOP - 4 + Math.sin(this.st.elapsed * 0.7) * 0.25, 1.98 - Math.cos(a) * 88);
+    s.lookAt(this.eye());
+  }
+
+  /**
+   * He turns the lens by hand until she is past. He cannot stop, and he cannot look round; and somebody comes up
+   * the stair, and sits down.
+   */
+  private *steamerNight(): Scene {
+    const st = this.st;
+    const lh = st.lighthouse;
+    this.stalled = false;
+    this.direct('', '', null);
+    st.player.position.copy(this.W(polar(-30, 2.08, TOP + 0.02)));
+    yield* this.hands.go('lookout');
+    let k = 0;
+    let idle = 0;
+    let warned = 0;
+    let stair = 0;
+    let next = 0;
+    let stage = 0;
+    const SECONDS = 27;
+    const behind = this.W(polar(4, 1.7, TOP + 0.3));
+    yield* this.hands.crank('Keep turning. Do not stop until she is past', (step, _total, dt) => {
+      const speed = step / dt;
+      lh.turnLens(step * 0.17);
+      idle = speed > 0.9 ? 0 : idle + dt;
+      if (idle < 0.7) k += dt / SECONDS;
+      else if (idle > 1.6 && st.elapsed > warned) {
+        warned = st.elapsed + 4.5;
+        void AudioEngine.play('horn', -9);
+        this.think('Keep her turning.', 2.4);
+      }
+      this.placeShip(k);
+      // Every step of it, from the bottom
+      if (k > 0.2 && stage === 0) {
+        stage = 1;
+        st.weather.hush = 0.8;
+        this.hear('[Steps, on the stair below]', 3);
+      }
+      if (stage === 1) {
+        next -= dt;
+        if (next <= 0) {
+          next = 0.52;
+          stair += 74;
+          this.sfx(`step_stone${1 + (Math.round(stair) % 3)}`, this.W(polar(Lighthouse.stairAngle(stair), 2.2, Lighthouse.stairY(stair))), 5 + stair / 180, 60, 6);
+        }
+        st.dread = Math.min(0.45, 0.1 + stair / 2600);
+        if (stair >= 1080) {
+          stage = 2;
+          next = 1.1;
+        }
+      } else if (stage === 2) {
+        next -= dt;
+        if (next <= 0) {
+          stage = 3;
+          next = 1.8;
+          this.sfx('set_down', behind, 4, 16, 2);
+          lh.setChair('lamp_room');
+          st.dread = 0.6;
+          st.weather.hush = 1;
+        }
+      } else if (stage === 3) {
+        next -= dt;
+        if (next <= 0) {
+          stage = 4;
+          next = 2.6;
+          this.sfx('creak2', behind, 0, 16, 2);
+          this.hear('[A chair, taking a weight]', 3);
+        }
+      } else if (stage === 4) {
+        next -= dt;
+        if (next <= 0) {
+          stage = 5;
+          this.sfx('breath', behind.clone().add(V(0, 0.9, 0)), 2, 12, 1.4);
+        }
+      }
+      return k >= 1 && stage >= 5;
+    });
+    void AudioEngine.play('horn', -17);
+    this.think('She is past.', 2.8);
+    lh.setClockworkSpinning(true);
+    lh.setWound(0.96);
+    this.props.setTally(this.stroke, 4);
+    yield 2.2;
+    this.props.shipLamps.visible = false;
+    this.finish('watch');
+    yield* this.hands.done();
+    st.dread = 0.4;
+    st.weather.hush = 0.6;
+    yield 9;
+    st.weather.hush = 0;
+    st.dread = 0.05;
   }
 
   /** Days four and seven: a man of flesh, with a boat, wet boots and somewhere else to be. */
@@ -1624,7 +2430,6 @@ export class Director {
       }),
       'martinHead',
     );
-    if (d === 4) st.objective = this.titleOf('martin');
   }
 
   private *martinTalks(d: 4 | 7): Scene {
@@ -1632,7 +2437,10 @@ export class Director {
     const m = this.martin;
     const mouth = () => m.eyeWorld();
     m.faceTo(st.player.position);
-    for (let i = 1; i <= 5; i++) yield* this.say(`d${d}_${i}` as VoiceId, 'Martin', mouth);
+    const lines: VoiceId[] = d === 7 ? ['d7_1', 'd7_2', 'd7_3', 'd7_4', 'd7_5'] : ['d4_1', 'd4_2', 'd4_3', 'd4_4', 'd4_5'];
+    // He reads what was written on the second night
+    if (d === 4 && this.choices[2] !== undefined) lines.splice(3, 0, this.choices[2] ? 'd4_6' : 'd4_7');
+    for (const id of lines) yield* this.say(id, 'Martin', mouth);
     this.finish('martin');
     // Down the stair he came by.
     const w = st.island.walkPoints();
@@ -1729,6 +2537,7 @@ export class Director {
       this.props.cups.visible = true;
     }
     const place = this.W(S(-0.75, 0.3, -1.35));
+    this.storeSpot = place;
     yield () => this.distTo(place) < 3.4 && this.sees(place.clone().add(V(0, 0.5, 0)), 34, 5);
     yield 1.4;
     this.think(THOUGHTS.noStores, 3.6);
@@ -1825,6 +2634,7 @@ export class Director {
       this.other.lookToward(this.eye());
       return st.player.lanternOn() && this.seesFigure(this.other, 24, 9);
     };
+    this.unguided = true;
     yield 0.35;
     const t0 = st.elapsed;
     // The flame gutters, and there may be something there. It flares once, and there is. Then it goes out.
@@ -1858,6 +2668,7 @@ export class Director {
     yield 0.9;
     yield* this.flameTo(1, 2.4);
     lh.setSconces(1);
+    this.unguided = false;
     st.dread = 0.35;
     yield 4;
     st.weather.hush = 0;
@@ -2033,9 +2844,54 @@ export class Director {
     );
   }
 
+  private warmRoom(): void {
+    const pl = this.st.player;
+    const level = this.st.lighthouse.lampLevel;
+    const up = level > 0.01 && !pl.eye && this.st.controls === 'free' && this.local().y > TOP - 0.6;
+    // Kept through his work at the clock and the slate; a match in his hand takes it over
+    const keep = this.glowing && level > 0.01 && this.st.work?.gesture !== 'swipe' && this.local().y > TOP - 0.6;
+    if ((up || keep) && !pl.lanternOn()) {
+      pl.lendLight(this.glow, 0, 7 * level);
+      this.glowing = true;
+    } else if (this.glowing) {
+      pl.lendLight(null);
+      this.glowing = false;
+    }
+  }
+
+  private tickT = 0;
+  /** 0 as heard about the tower; 1 as heard by a man lying awake. */
+  private tickLoud = 0;
+
+  /** The clock can be heard as long as it runs. That is how he will know when it does not. */
+  private tickTock(dt: number): void {
+    if (!this.st.lighthouse.clockRunning) {
+      this.tickT = 0.3;
+      return;
+    }
+    this.tickT -= dt * this.tickRate;
+    if (this.tickT > 0) return;
+    this.tickT += 0.9;
+    const at = this.W(V(-1.13, TOP + 0.8, 0.8));
+    if (this.tickLoud) this.sfx('tick', at, 4 * this.tickLoud, 80, 11);
+    else this.sfx('tick', at, -7, 15, 2.2);
+  }
+
   private hushVoices(): void {
     for (const v of this.voices) v.snd.stop(0.4);
     this.voices = [];
+  }
+
+  private inTheDark = 0;
+
+  /** Down in the store there is nothing to see by, and he says so. */
+  private feelForTheLantern(dt: number): void {
+    const l = this.local();
+    const blind = this.st.controls === 'free' && l.y < -2.4 && l.z < -4.6 && !this.st.player.lanternOn();
+    this.inTheDark = blind ? this.inTheDark + dt : Math.min(this.inTheDark, 0);
+    if (this.inTheDark < 0.8) return;
+    this.inTheDark = -14;
+    this.think(THOUGHTS.dark, 2.8);
   }
 
   public update(dt: number): void {
@@ -2043,6 +2899,10 @@ export class Director {
     this.martin.update(dt);
     this.other.update(dt);
     this.props.update(dt, this.st.elapsed);
+    this.hands.update(dt);
+    this.tickTock(dt);
+    this.feelForTheLantern(dt);
+    this.warmRoom();
     if (this.boat.visible) {
       rowOars(this.boat, this.st.elapsed, this.boatRowing);
       hangLamp(this.boat, this.st.elapsed, this.boatRowing);

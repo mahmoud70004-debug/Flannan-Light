@@ -3,7 +3,9 @@ import type { CollisionWorld, InteractableTarget } from './physics';
 import { StormLantern } from './lantern';
 import { HangingPendulum, type WindState } from './windPhysics';
 
-export const WALK_SPEED = 2.35;
+export const WALK_SPEED = 2.55;
+/** What a straight walk opens up into after a moment, so that no stretch of ground outstays its welcome. */
+export const STRIDE_SPEED = 3.55;
 export const EYE_HEIGHT = 1.6;
 export const REACH = 2.3;
 export const PITCH_LIMIT = (80 * Math.PI) / 180;
@@ -15,6 +17,24 @@ const LIGHT_FROM_FIST = new THREE.Vector3(-0.09, -0.07, 0.17);
 
 const _origin = new THREE.Vector3();
 const _dir = new THREE.Vector3();
+
+/**
+ * Draws everything under `root` in a thin slice at the front of the depth buffer: solid to itself, but nothing in
+ * the world can cut into it. His hands and what they hold never sink into a wall or a door.
+ */
+export function drawInFront(root: THREE.Object3D, on = true): void {
+  root.traverse((o) => {
+    const m = o as THREE.Mesh;
+    if (!m.isMesh) return;
+    if (!on) {
+      m.onBeforeRender = m.onAfterRender = () => {};
+      return;
+    }
+    m.frustumCulled = false;
+    m.onBeforeRender = (r) => r.getContext().depthRange(0, 0.06);
+    m.onAfterRender = (r) => r.getContext().depthRange(0, 1);
+  });
+}
 
 export class PlayerController {
   public position = new THREE.Vector3();
@@ -52,6 +72,8 @@ export class PlayerController {
   public sway = 0;
   private swayT = 0;
   private stepPhase = 0;
+  /** 0 walking, 1 striding out. */
+  private stride = 0;
   /** Fires on every footfall, in time with the head. */
   public onStep?: () => void;
 
@@ -89,6 +111,7 @@ export class PlayerController {
       m.frustumCulled = false;
     });
     this.lanternGroup.add(hand);
+    drawInFront(this.lanternGroup);
   }
 
   public setLantern(on: boolean): void {
@@ -190,15 +213,18 @@ export class PlayerController {
         wx /= len;
         wz /= len;
       }
-      this.velocity.x = wx * WALK_SPEED;
-      this.velocity.z = wz * WALK_SPEED;
+      const ahead = moveInput.y < -0.8;
+      this.stride = THREE.MathUtils.clamp(this.stride + delta * (ahead ? 0.9 : -3), 0, 1);
+      const speed = WALK_SPEED + (STRIDE_SPEED - WALK_SPEED) * this.stride * this.stride;
+      this.velocity.x = wx * speed;
+      this.velocity.z = wz * speed;
       const res = collision.moveCapsule(this.position, this.velocity, delta, 0.34, 1.7, this.onFloor);
       this.onFloor = res.onFloor;
       this.floorNormalY = res.floorNormalY;
 
       const moving = this.onFloor && Math.hypot(this.velocity.x, this.velocity.z) > 0.25;
       if (moving) {
-        this.bobT += delta * 12.2;
+        this.bobT += delta * (12.2 + 2.6 * this.stride);
         const targetBob = Math.sin(this.bobT) * 0.022;
         const phase = Math.floor((this.bobT + Math.PI / 2) / (Math.PI * 2));
         if (phase !== this.stepPhase) {

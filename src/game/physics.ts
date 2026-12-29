@@ -23,22 +23,6 @@ export interface InteractableTarget {
   /** False hides the target from the player entirely. */
   enabled?: () => boolean;
   blocksMovement?: boolean;
-  /** Work that is done by holding the button instead of pressing it once. */
-  hold?: () => HoldStep | null;
-}
-
-export interface HoldStep {
-  /** Seconds of work in one cycle. */
-  seconds: number;
-  /** Cycles that each need a fresh press: hold, let go, hold again. */
-  cycles?: number;
-  /** Shown while the button must be let go between cycles. */
-  releasePrompt?: string;
-  onStart?: () => void;
-  onTick?: (progress: number, delta: number) => void;
-  onCycle?: (done: number) => void;
-  onStop?: () => void;
-  onDone: () => void;
 }
 
 const CELL_SIZE = 2.0;

@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
 import test from 'node:test';
 import { SceneRunner, type Scene } from './runner';
-import { DAYS, DOCS, LAST_DAY, TASK_TITLES, voiceLine, type VoiceId } from './script';
+import { DAYS, diaryText, DOCS, LAST_DAY, logText, TASK_PLACES, TASK_TITLES, voiceLine, type VoiceId } from './script';
+import { copyOfStroke, PLAIN_STROKE, type Stroke } from './slate';
 import voices from './voiceLines.json';
 
 const DT = 1 / 60;
@@ -45,7 +46,12 @@ test('every day has its card, log, diary and named tasks', () => {
     assert.ok(s, `day ${d}`);
     assert.ok(s.card && s.log, `day ${d} card and log`);
     if (d < LAST_DAY) assert.ok(s.diary, `day ${d} diary`);
-    for (const t of s.tasks) assert.ok(s.titles?.[t] ?? TASK_TITLES[t], `day ${d}: ${t}`);
+    for (const t of s.tasks) {
+      // Every task says what to do, and where
+      assert.ok(s.titles?.[t] ?? TASK_TITLES[t], `day ${d}: what is ${t}`);
+      const led = d === 1 && t === 'martin'; // he goes ahead, and the title says so
+      assert.ok(led || (s.places?.[t] ?? TASK_PLACES[t]), `day ${d}: where is ${t}`);
+    }
     assert.ok(s.tasks.includes('light') && s.tasks.includes('log'), `day ${d} keeps the light`);
     if (s.tasks.includes('signal')) assert.ok(s.signal, `day ${d} signal`);
   }
@@ -56,5 +62,30 @@ test('every spoken line has a recording and a length', () => {
   for (const id of Object.keys(voices)) {
     assert.ok(existsSync(`public/assets/audio/vo_${id}.ogg`), id);
     assert.ok(voiceLine(id as VoiceId).dur > 0.3, id);
+  }
+});
+
+test('what he chose to write is in the log, and changes the diary', () => {
+  for (let d = 1; d <= LAST_DAY; d++) {
+    const c = DAYS[d].choice;
+    if (!c) continue;
+    for (const pick of [0, 1] as const) {
+      assert.ok(logText(d, { [d]: pick }).endsWith(c.options[pick]), `day ${d} choice ${pick}`);
+      assert.ok(!logText(d, { [d]: pick }).includes(c.options[pick ? 0 : 1]), `day ${d} choice ${pick}`);
+      assert.ok(diaryText(d, { [d]: pick }), `day ${d} diary ${pick}`);
+    }
+    assert.equal(logText(d, {}), DAYS[d].log);
+  }
+  assert.notEqual(logText(12, { 2: 0, 3: 0 }), logText(12, { 2: 1, 3: 1 }));
+});
+
+test('every stroke copied from his own stays on the slate', () => {
+  const wild: Stroke = [0.05, 0.05, 0.5, 0.95, 0.2, 0.5, 0.9, 0.1];
+  for (const s of [PLAIN_STROKE, wild]) {
+    for (let n = 0; n <= 40; n++) {
+      const c = copyOfStroke(s, n);
+      assert.equal(c.length, s.length);
+      for (const v of c) assert.ok(v >= 0 && v <= 1, `copy ${n}: ${v}`);
+    }
   }
 });

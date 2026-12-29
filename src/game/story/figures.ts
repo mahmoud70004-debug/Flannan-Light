@@ -100,6 +100,10 @@ export async function loadFigures(url: (path: string) => string): Promise<void> 
  */
 export class MartinFigure extends Figure {
   public walking = false;
+  /** Quickness of his step. */
+  public pace = 1;
+  private gait = 0;
+  private lastT = 0;
   private seated = false;
   private stand?: THREE.Object3D;
   private bench?: THREE.Object3D;
@@ -186,7 +190,9 @@ export class MartinFigure extends Figure {
     if (!rig) return;
     const t = this.t;
     const breath = Math.sin(t * 1.35);
-    const w = t * 5.2;
+    this.gait += (t - this.lastT) * 5.2 * this.pace;
+    this.lastT = t;
+    const w = this.gait;
     const step = this.walking ? 1 : 0;
     rig.bend('hips', 0, step * Math.sin(w) * 0.05, 0);
     rig.bend('spine', 0.03 + step * 0.05 + breath * 0.006, step * -Math.sin(w) * 0.04, Math.sin(t * 0.43) * 0.012);
