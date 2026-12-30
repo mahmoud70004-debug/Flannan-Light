@@ -475,6 +475,7 @@ export const Tex = {
     normalStrength = 0.0,
     vertexColors = false,
     indirectScale = 1.0,
+    anchor: THREE.Matrix4 | null = null,
   ): THREE.MeshStandardMaterial {
     const mat = new THREE.MeshStandardMaterial({
       color: new THREE.Color(tint, tint, tint),
@@ -490,23 +491,27 @@ export const Tex = {
     }
     const invTile = 1.0 / tileM;
     const hasNorm = normalStrength > 0 ? 1 : 0;
-    mat.customProgramCacheKey = () => `triplanar_v5_${invTile.toFixed(4)}_${hasNorm}_${indirectScale.toFixed(2)}`;
+    mat.customProgramCacheKey = () => `triplanar_v5_${invTile.toFixed(4)}_${hasNorm}_${indirectScale.toFixed(2)}${anchor ? '_anchored' : ''}`;
+    mat.userData.anchored = anchor !== null;
+    mat.userData.anchorTo = (at: THREE.Matrix4) => this.material(entry, key, tileM, tint, normalStrength, vertexColors, indirectScale, at);
     mat.onBeforeCompile = (shader) => {
       shader.uniforms.uTriScale = { value: invTile };
       shader.uniforms.uIndirectScale = { value: indirectScale };
+      if (anchor) shader.uniforms.uTriAnchor = { value: anchor };
       shader.vertexShader = shader.vertexShader
         .replace(
           '#include <common>',
           `#include <common>
+          ${anchor ? 'uniform mat4 uTriAnchor;' : ''}
           varying vec3 vTriWorldPos;
           varying vec3 vTriWorldNorm;`,
         )
         .replace(
           '#include <worldpos_vertex>',
           `#include <worldpos_vertex>
-          vec4 triWp = modelMatrix * vec4(transformed, 1.0);
+          vec4 triWp = ${anchor ? 'uTriAnchor' : 'modelMatrix'} * vec4(transformed, 1.0);
           vTriWorldPos = triWp.xyz;
-          vec3 triWnRaw = mat3(modelMatrix) * objectNormal;
+          vec3 triWnRaw = mat3(${anchor ? 'uTriAnchor' : 'modelMatrix'}) * objectNormal;
           vTriWorldNorm = length(triWnRaw) > 0.0001 ? normalize(triWnRaw) : vec3(0.0, 1.0, 0.0);`,
         );
       shader.fragmentShader = shader.fragmentShader
@@ -514,6 +519,7 @@ export const Tex = {
           '#include <common>',
           `#include <common>
           uniform float uTriScale;
+          ${anchor ? 'uniform mat4 uTriAnchor;\n          uniform mat4 modelMatrix;' : ''}
           uniform float uIndirectScale;
           varying vec3 vTriWorldPos;
           varying vec3 vTriWorldNorm;
@@ -588,6 +594,7 @@ export const Tex = {
           '#include <normal_fragment_maps>',
           `#ifdef USE_NORMALMAP_TANGENTSPACE
             vec3 worldN = sampleTriplanarNormal(normalMap, vTriWorldPos, vTriWorldNorm, uTriScale, normalScale);
+            ${anchor ? 'worldN = mat3(modelMatrix) * (transpose(mat3(uTriAnchor)) * worldN);' : ''}
             #ifdef DOUBLE_SIDED
               worldN *= faceDirection;
             #endif
@@ -602,5 +609,19 @@ export const Tex = {
         );
     };
     return mat;
+  },
+
+  /**
+   * The grain of these materials is laid out in the world, which is right for walls and wrong for anything that is
+   * picked up or swung: it would slide through its own wood. This fixes the grain to each mesh as it stands now.
+   */
+  anchor(root: THREE.Object3D): void {
+    root.updateWorldMatrix(true, true);
+    root.traverse((o) => {
+      const mesh = o as THREE.Mesh;
+      if (!mesh.isMesh || Array.isArray(mesh.material)) return;
+      const to = mesh.material.userData.anchorTo as ((m: THREE.Matrix4) => THREE.Material) | undefined;
+      if (to && !mesh.material.userData.anchored) mesh.material = to(mesh.matrixWorld.clone());
+    });
   },
 };

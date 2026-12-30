@@ -26,6 +26,8 @@ import {
 } from './script';
 import type { SavedProgress, Stage } from './stage';
 
+/** Seconds from the lighting of the lamp to full night. */
+const NIGHTFALL = 120;
 const TOP = Lighthouse.TOP_Y;
 const FLOOR = Lighthouse.FLOOR_Y;
 const CELLAR = Lighthouse.STORE_FLOOR_Y;
@@ -397,9 +399,15 @@ export class Director {
     return pts[i] ? pts[i].clone().add(V(0, 1.3, 0)) : goal;
   }
 
+  /** Everything of his that is ever carried or moved. */
+  public loose(): THREE.Object3D[] {
+    return [this.props.root, this.boat, this.martin.root];
+  }
+
   private finish(t: TaskId): void {
     if (this.done.has(t)) return;
     this.done.add(t);
+    this.wane(40);
     this.refreshObjective();
     this.save();
     this.afterTask(t);
@@ -643,7 +651,6 @@ export class Director {
     st.controls = 'none';
     st.fade(1, 0);
     st.objective = '';
-    st.island.snuffStairBelow();
     this.unguided = false;
     this.resetProps();
     this.save();
@@ -653,7 +660,18 @@ export class Director {
     AudioEngine.warm(['tick', 'wiping', 'chalk', 'match', 'match_dud', 'burner', 'pouring', 'tap_glass', 'ice', 'set_down']);
 
     const lit = this.done.has('light');
+    this.evening = lit;
+    this.waned = false;
+    st.skySpeed = 1;
     st.setMood(lit ? 'dusk' : 'day', 0);
+    if (lit) {
+      st.lighthouse.toggleTableLantern(true);
+      if (n > 1 && n < LAST_DAY) st.setMood('night', NIGHTFALL);
+    } else if (n === 3) {
+      // The lights call at dusk, so on this day he has slept until there is not much of it left
+      this.waned = true;
+      st.setMood('afternoon', 0);
+    } else this.wane(0);
     st.setWeather(d.fog, d.rain, d.storm);
     // Until he raps on it the needle hangs where it hung last night
     const stale = this.open('baro') ? (n === 2 ? 29.8 : d.glass + 0.45) : d.glass;
@@ -682,6 +700,10 @@ export class Director {
     st.fade(0, ashore ? 2.4 : 0.4);
     st.controls = 'free';
     if (st.eyelids > 0) this.scenes.run(this.wake(), 'wake');
+    if (n === 3 && !lit) {
+      yield 2.6;
+      this.think('I have slept half the day away.', 3.2);
+    }
   }
 
   private *wake(): Scene {
@@ -907,14 +929,41 @@ export class Director {
     yield* this.hands.done();
   }
 
+  /** The evening has come on this day. */
+  private evening = false;
+  private waned = false;
+
+  /** With half the day's work done the best of the light has gone too. */
+  private wane(seconds: number): void {
+    if (this.waned || this.evening || this.done.has('light')) return;
+    const before = this.script.tasks.slice(0, this.script.tasks.indexOf('light'));
+    if (before.length === 0 || before.filter((t) => this.done.has(t)).length < Math.ceil(before.length / 2)) return;
+    this.waned = true;
+    this.st.setMood('afternoon', seconds);
+  }
+
+  /** He stands and watches the day go. The hours between the last of the work and the lamp are passed here, and seen to pass. */
+  private *waitForEvening(stand = true): Scene {
+    const st = this.st;
+    if (this.evening || this.day === LAST_DAY) return;
+    this.evening = true;
+    if (stand) yield* this.hands.go({ eye: polar(-48, 2.0, TOP + 1.62), look: polar(-58, 60, TOP + 6), fov: 68 }, 1.1);
+    st.skySpeed = 55;
+    st.setMood('dusk', 6);
+    yield 5.2;
+    st.skySpeed = 1;
+    yield 1.4;
+    st.lighthouse.toggleTableLantern(true);
+  }
+
   private *lightLamp(): Scene {
     const st = this.st;
+    yield* this.waitForEvening();
     yield* this.hands.go('lamp');
-    // The day goes out of the window while he looks for his matches, so that the lamp has something to push against
-    if (this.day !== LAST_DAY) st.setMood('dusk', 5);
     yield* this.hands.lightLamp('Swipe to strike a match');
     st.lighthouse.setClockworkSpinning(true);
     yield 1.6;
+    if (this.day > 1 && this.day < LAST_DAY) st.setMood('night', NIGHTFALL);
     this.finish('light');
     yield* this.hands.done();
   }
@@ -928,7 +977,6 @@ export class Director {
     yield () => !this.scenes.isRunning('behind');
     this.behindHim = null;
     this.relighting = false;
-    this.st.island.snuffStairBelow();
     this.st.lighthouse.setClockworkSpinning(true);
     yield 0.8;
     if (this.night) this.relit();
@@ -1367,9 +1415,8 @@ export class Director {
     st.player.fov = 44;
     st.player.sway = 0.7;
     st.lantern = 'off';
-    // A squall goes over: dark enough for a lamp to be read by.
-    const day = !this.done.has('light');
-    if (day) st.setMood('dusk', 2.6);
+    // Nobody signals by daylight
+    yield* this.waitForEvening(false);
     st.signal = { incoming: '', outgoing: '', outgoingFull: '', answer: '', sending: false };
     const t0 = st.elapsed;
     while (st.elapsed - t0 < 1.4) {
@@ -1438,7 +1485,6 @@ export class Director {
       // Day nine. Nobody is going to answer that.
       yield 3.4;
     }
-    if (day && this.day !== 3) st.setMood('day', 9);
     mat.opacity = 0;
     st.signal = null;
     st.capture = null;
@@ -2135,7 +2181,7 @@ export class Director {
     const w = st.island.walkPoints();
     const spot = w[0].clone().lerp(w[1], 0.1);
     const lamp = this.W(V(0, TOP + 1.5, 0));
-    st.setMood('night', 16);
+    st.setMood('night', 45);
     st.setWeather(0.55, 0.6, 0.85);
     yield () => st.controls === 'free';
     this.props.setStray(spot, 3.8);
@@ -2254,8 +2300,6 @@ export class Director {
     for (const [i, p] of stops.entries()) {
       // Seen only when it stands still
       this.props.setStray(p, 2.6 - i * 0.12);
-      if (i > 0) void AudioEngine.play('lamp_out', -16);
-      st.island.snuffStairBelow(p.y + 2.4);
       feet.position.copy(p).add(V(0, 0.5, 0));
       st.player.lendLight(feet, 0, 9);
       yield i === stops.length - 1 ? 1.9 : 1.15;
@@ -2283,7 +2327,7 @@ export class Director {
   private *worksStop(): Scene {
     const st = this.st;
     const lh = st.lighthouse;
-    st.setMood('night', 12);
+    st.setMood('night', 45);
     st.setWeather(0.8, 0, 0.12);
     yield () => st.controls === 'free';
     yield 4;
@@ -2438,9 +2482,15 @@ export class Director {
     const mouth = () => m.eyeWorld();
     m.faceTo(st.player.position);
     const lines: VoiceId[] = d === 7 ? ['d7_1', 'd7_2', 'd7_3', 'd7_4', 'd7_5'] : ['d4_1', 'd4_2', 'd4_3', 'd4_4', 'd4_5'];
-    // He reads what was written on the second night
-    if (d === 4 && this.choices[2] !== undefined) lines.splice(3, 0, this.choices[2] ? 'd4_6' : 'd4_7');
-    for (const id of lines) yield* this.say(id, 'Martin', mouth);
+    for (const id of lines) {
+      yield* this.say(id, 'Martin', mouth);
+      // The lamp was out for half an hour on the second night, and a light that goes out is seen from every ship
+      if (id !== 'd4_3') continue;
+      yield* this.say('d4_6', 'Martin', mouth);
+      yield* this.choose('The wind took it.', 'There was a lantern on the landing.');
+      yield 0.6;
+      yield* this.say(this.picked ? 'd4_8' : 'd4_7', 'Martin', mouth);
+    }
     this.finish('martin');
     // Down the stair he came by.
     const w = st.island.walkPoints();

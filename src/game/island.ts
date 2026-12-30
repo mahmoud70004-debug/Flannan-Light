@@ -1,7 +1,7 @@
 import { cutFootprints } from './terrainCut';
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
-import type { AtmospherePreset } from './atmosphere';
+import { MOON_DIR, type AtmospherePreset } from './atmosphere';
 import { MeshBuilder, basisLookingAt } from './meshBuilder';
 import type { CollisionWorld } from './physics';
 import { Tex, texHash } from './tex';
@@ -64,10 +64,6 @@ export class Island {
   private seaUniforms!: Record<string, THREE.IUniform>;
   private skyUniforms!: Record<string, THREE.IUniform>;
   private skyDome!: THREE.Mesh;
-  private bulbMat!: THREE.MeshBasicMaterial;
-  private haloGroup = new THREE.Group();
-  private haloMat!: THREE.SpriteMaterial;
-  private lampPoints: THREE.Vector3[] = [];
   private rockMeshes: THREE.Mesh[] = [];
   private terrainMeshes: Array<{ mesh: THREE.Mesh }> = [];
 
@@ -237,6 +233,11 @@ export class Island {
       uFogColor: { value: new THREE.Color(0.55, 0.56, 0.58) },
       uFogDensity: { value: 0.044 },
       uCrash: { value: 0.0 },
+      uMoon: { value: 0.0 },
+      uMoonDir: { value: MOON_DIR.clone() },
+      uBeamAt: { value: new THREE.Vector3() },
+      uBeamDir: { value: new THREE.Vector2(0, 1) },
+      uBeam: { value: 0.0 },
     };
 
     const mat = new THREE.ShaderMaterial({
@@ -294,6 +295,11 @@ export class Island {
         uniform vec3 uFogColor;
         uniform float uFogDensity;
         uniform float uCrash;
+        uniform float uMoon;
+        uniform vec3 uMoonDir;
+        uniform vec3 uBeamAt;
+        uniform vec2 uBeamDir;
+        uniform float uBeam;
         varying vec3 vWpos;
         varying float vViewDist;
         varying float vCrest;
@@ -368,6 +374,29 @@ export class Island {
           vec3 col = vec3(clamp(v, 0.0, 1.0));
           float fogFactor = 1.0 - exp(-uFogDensity * uFogDensity * vViewDist * vViewDist);
           col = mix(col, uFogColor, clamp(fogFactor, 0.0, 1.0));
+
+          // Light that comes off the water rather than through the haze: the moon's road, and the beam going over
+          float far = smoothstep(20.0, 150.0, vViewDist);
+          vec2 away = normalize(vWpos.xz - cameraPosition.xz + 1e-4);
+          float chop = vnoise(vWpos.xz * mix(1.7, 0.42, far) + vec2(uTime * 0.7, -uTime * 0.5));
+          float chop2 = vnoise(vWpos.xz * mix(4.2, 1.1, far) - vec2(uTime * 1.3, uTime * 0.9));
+          float facets = smoothstep(0.46, 0.80, chop * 0.62 + chop2 * 0.46 + (hC - 0.35) * 0.16);
+          float seen = exp(-uFogDensity * vViewDist * 0.55);
+          if (uMoon > 0.01) {
+            float along = max(dot(away, normalize(uMoonDir.xz)), 0.0);
+            float road = pow(along, mix(26.0, 90.0, far));
+            float wide = pow(along, 7.0);
+            float graze = pow(1.0 - max(viewDir.y, 0.0), 1.4);
+            float m = road * (0.10 + facets * 1.05) * graze + wide * facets * 0.20 + facets * 0.035;
+            col += vec3(m * uMoon * seen * (1.0 - foamAmt * 0.6));
+          }
+          if (uBeam > 0.01) {
+            vec2 b = vWpos.xz - uBeamAt.xz;
+            float bd = length(b);
+            float turn = abs(dot(b / max(bd, 0.01), uBeamDir));
+            float inBeam = pow(max(turn, 0.0), 420.0) * smoothstep(14.0, 46.0, bd) / (1.0 + bd * 0.007);
+            col += vec3(inBeam * uBeam * seen * (0.16 + facets * 0.55));
+          }
           gl_FragColor = vec4(pow(clamp(col, 0.0, 1.0), vec3(2.2)), 1.0);
         }
       `,
@@ -407,6 +436,8 @@ export class Island {
       uFogSky: { value: 0.52 },
       uSpeed: { value: 0.012 },
       uNightStars: { value: 0.0 },
+      uMoon: { value: 0.0 },
+      uMoonDir: { value: MOON_DIR.clone() },
     };
 
     const mat = new THREE.ShaderMaterial({
@@ -433,6 +464,8 @@ export class Island {
         uniform float uFogSky;
         uniform float uSpeed;
         uniform float uNightStars;
+        uniform float uMoon;
+        uniform vec3 uMoonDir;
         varying vec3 vDir;
 
         float hash(vec2 p) {
@@ -475,6 +508,8 @@ export class Island {
           float nMid = fbm(pMid + vec2(warp * 0.55));
           float nShadow = fbm(pMid + vec2(warp * 0.55) + vec2(0.14, 0.09));
           float cloudDensity = smoothstep(1.0 - uCloudCover, 1.0 - uCloudCover + 0.34, nMid * 0.72 + highCloud * 0.28);
+          // The clouds stand off a little from the moon, or there would be nights without one
+          cloudDensity *= 1.0 - 0.8 * smoothstep(0.985, 0.9985, dot(d, uMoonDir)) * uMoon;
           float selfLit = clamp(0.52 + (nMid - nShadow) * 2.8, 0.0, 1.0);
           float edgeRim = smoothstep(0.38, 0.78, selfLit) * (1.0 - smoothstep(0.62, 0.95, nMid));
 
@@ -487,12 +522,18 @@ export class Island {
           // Backlit veiled moon/sun break behind heavy storm clouds matching reference sky
           vec3 breakDir = normalize(vec3(-0.74, 0.26, -0.62));
           float bDot = max(dot(d, breakDir), 0.0);
-          float moonDisc = smoothstep(0.9980, 0.9990, bDot);
-          float breakGlow = pow(bDot, 36.0) * 0.52 + pow(bDot, 7.0) * 0.20;
+          float breakGlow = (pow(bDot, 36.0) * 0.52 + pow(bDot, 7.0) * 0.20) * (1.0 - uMoon);
+
+          // The moon: a disc with its seas, a tight glare, and a wide bloom in the haze round it
+          float mDot = max(dot(d, uMoonDir), 0.0);
+          float moonDisc = smoothstep(0.99905, 0.99925, mDot) * uMoon;
+          vec3 mx = normalize(cross(uMoonDir, vec3(0.0, 1.0, 0.0)));
+          vec2 mp = vec2(dot(d, mx), dot(d, cross(mx, uMoonDir))) * 30.0;
+          float maria = smoothstep(0.4, 0.75, noise(mp * 1.35 + 4.0));
+          float moonGlow = (pow(mDot, 700.0) * 0.26 + pow(mDot, 80.0) * 0.17 + pow(mDot, 9.0) * 0.13) * uMoon;
 
           vec3 base = mix(uHorizonColor, uTopColor, smoothstep(0.0, 0.72, h));
-          base += vec3(0.88 * moonDisc * (1.0 - cloudDensity * 0.65));
-          base += vec3(0.75 * breakGlow);
+          base += vec3(0.75 * breakGlow + moonGlow);
 
           if (uNightStars > 0.01) {
             float starCell = hash(floor(d.xz / max(d.y, 0.15) * 95.0));
@@ -501,9 +542,10 @@ export class Island {
           }
 
           float cloudVal = mix(uCloudDark * 0.55, uCloudBright * 1.10, selfLit * 0.76 + edgeRim * 0.42);
-          vec3 c = mix(base, vec3(cloudVal) + vec3(breakGlow * 0.58), cloudDensity * 0.90);
+          vec3 c = mix(base, vec3(cloudVal) + vec3(breakGlow * 0.58) + vec3(moonGlow * (0.55 + 0.9 * selfLit)), cloudDensity * 0.90);
           c = mix(c, vec3(mix(uCloudDark * 0.52, uCloudBright * 0.85, 0.35)), scud * lowMask * 0.58);
           c = mix(c, uFogColor * 0.86, virga);
+          c = mix(c, vec3(1.0 - maria * 0.34), moonDisc * (1.0 - cloudDensity * 0.55));
 
           float mistBand = smoothstep(-0.04, 0.22 + uFogSky * 0.42, d.y);
           c = mix(uFogColor, c, mistBand);
@@ -527,14 +569,25 @@ export class Island {
     this.skyUniforms.uCloudDark.value = p.cloud_dark;
     this.skyUniforms.uCloudCover.value = p.cloud_cover;
     this.skyUniforms.uGlow.value = p.sky_glow;
-    this.skyUniforms.uNightStars.value = 0; // never a clear sky here
     this.seaUniforms.uFogColor.value.copy(p.fog);
     this.seaUniforms.uFogDensity.value = p.fog_density;
-    const lit = Math.max(0, (p.darkness - 0.35) / 0.65);
-    this.bulbMat?.color.setScalar(0.5 + 0.5 * lit);
-    this.haloMat?.color.setScalar(lit);
-    this.haloGroup.visible = lit > 0.02;
+    this.skyUniforms.uMoon.value = p.moon;
+    this.skyUniforms.uNightStars.value = p.moon * 0.8;
+    (this.skyUniforms.uMoonDir.value as THREE.Vector3).copy(MOON_DIR);
+    this.seaUniforms.uMoon.value = p.moon;
   }
+
+  /** Where the tower's beam lies on the water: from the lamp, along `dir`, both ways. */
+  public setBeam(at: THREE.Vector3, dir: THREE.Vector2, strength: number): void {
+    (this.seaUniforms.uBeamAt.value as THREE.Vector3).copy(at);
+    (this.seaUniforms.uBeamDir.value as THREE.Vector2).copy(dir);
+    this.seaUniforms.uBeam.value = strength;
+  }
+
+  /** Clouds and nothing else run ahead: how an evening goes by. */
+  public skySpeed = 1;
+  private skyTime = 0;
+  private lastTime = 0;
 
   public setSeaFogDensity(density: number): void {
     if (this.seaUniforms) {
@@ -550,7 +603,9 @@ export class Island {
   public updateFrame(timeSec: number, camPos: THREE.Vector3, lanternPos: THREE.Vector3): void {
     this.seaUniforms.uTime.value = timeSec;
     this.seaUniforms.uCrash.value = this.getWaveCrashIntensity(timeSec);
-    this.skyUniforms.uTime.value = timeSec;
+    this.skyTime += (timeSec - this.lastTime) * this.skySpeed;
+    this.lastTime = timeSec;
+    this.skyUniforms.uTime.value = this.skyTime;
     this.skyDome.position.copy(camPos);
     (this.skyUniforms.uGlowDir.value as THREE.Vector3).copy(lanternPos).sub(camPos).normalize();
   }
@@ -681,13 +736,10 @@ export class Island {
       dark.box(new THREE.Matrix4().makeTranslation(bollardPos.x, bollardPos.y + 0.36, bollardPos.z), new THREE.Vector3(0.23, 0.06, 0.23));
     }
 
-    // Posts, ropes, iron lamp cages & bulbs
+    // Posts and ropes. No keeper would have climbed down here every night to light lamps for nobody.
     const rope = new MeshBuilder(false);
-    const bulbs = new MeshBuilder(false);
     for (const sidePts of [walkLeft, walkRight]) {
-      const isLeft = sidePts === walkLeft;
       const posts: THREE.Vector3[] = [];
-      const lamps: boolean[] = [];
       for (let i = 0; i < sidePts.length - 1; i++) {
         const a = sidePts[i];
         const b = sidePts[i + 1];
@@ -695,32 +747,18 @@ export class Island {
         const cnt = Math.max(1, Math.ceil(seg / POST_STEP));
         for (let k = 0; k < cnt; k++) {
           posts.push(new THREE.Vector3().lerpVectors(a, b, k / cnt));
-          lamps.push(k === 0 && isLeft);
         }
       }
       posts.push(sidePts[sidePts.length - 1]);
-      lamps.push(isLeft);
       for (let k = 0; k < posts.length; k++) {
         const p = posts[k];
-        const top = lamps[k] ? 1.6 : 1.12;
-        // A lamp stands on its post: the post stops at the cage, it does not run up through the glass.
-        const postTop = lamps[k] ? top - 0.27 : top;
+        const postTop = 1.12;
         dark.box(
           new THREE.Matrix4().makeTranslation(p.x, p.y + (postTop - 1.8) * 0.5, p.z),
           new THREE.Vector3(0.11, postTop + 1.8, 0.11),
         );
         // Heavy post collar flange at deck/step height
         dark.box(new THREE.Matrix4().makeTranslation(p.x, p.y + 0.05, p.z), new THREE.Vector3(0.17, 0.08, 0.17));
-        if (lamps[k]) {
-          dark.box(new THREE.Matrix4().makeTranslation(p.x, p.y + top - 0.04, p.z), new THREE.Vector3(0.28, 0.06, 0.28));
-          dark.box(new THREE.Matrix4().makeTranslation(p.x, p.y + top - 0.27, p.z), new THREE.Vector3(0.22, 0.04, 0.22));
-          for (const [cx, cz] of [[-0.08, -0.08], [0.08, -0.08], [-0.08, 0.08], [0.08, 0.08]]) {
-            dark.box(new THREE.Matrix4().makeTranslation(p.x + cx, p.y + top - 0.16, p.z + cz), new THREE.Vector3(0.022, 0.2, 0.022));
-          }
-          const bp = new THREE.Vector3(p.x, p.y + top - 0.16, p.z);
-          bulbs.box(new THREE.Matrix4().makeTranslation(bp.x, bp.y, bp.z), new THREE.Vector3(0.11, 0.15, 0.11));
-          this.lampPoints.push(bp);
-        }
         if (k > 0) {
           const q = posts[k - 1];
           for (const hgt of [0.55, 1.02]) {
@@ -733,48 +771,6 @@ export class Island {
     this.group.add(wood.toMesh(Tex.material(Tex.planks(), 'planks', 1.15, 0.8, 2.2)));
     this.group.add(dark.toMesh(Tex.material(Tex.planks(), 'planks', 1.15, 0.45, 2.2)));
     this.group.add(rope.toMesh(new THREE.MeshStandardMaterial({ color: new THREE.Color(0.13, 0.13, 0.13), roughness: 1.0 })));
-
-    this.bulbMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(0.55, 0.55, 0.55) });
-    this.group.add(bulbs.toMesh(this.bulbMat, false, false));
-
-    // Halos for night
-    const size = 64;
-    const hData = new Uint8Array(size * size * 4);
-    for (let y = 0; y < size; y++) {
-      for (let x = 0; x < size; x++) {
-        const d = Math.min(1, Math.hypot((x / 63 - 0.5) * 2, (y / 63 - 0.5) * 2));
-        const i = (y * size + x) * 4;
-        hData[i] = 255;
-        hData[i + 1] = 255;
-        hData[i + 2] = 255;
-        hData[i + 3] = Math.round((1 - d) * 0.55 * 255);
-      }
-    }
-    const hTex = new THREE.DataTexture(hData, size, size, THREE.RGBAFormat);
-    hTex.magFilter = THREE.LinearFilter;
-    hTex.minFilter = THREE.LinearFilter;
-    hTex.needsUpdate = true;
-    const hMat = new THREE.SpriteMaterial({
-      map: hTex,
-      transparent: true,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-      fog: false,
-    });
-    this.haloMat = hMat;
-    for (const lp of this.lampPoints) {
-      const sp = new THREE.Sprite(hMat);
-      sp.position.copy(lp);
-      sp.scale.set(1.3, 1.3, 1);
-      this.haloGroup.add(sp);
-    }
-    this.haloGroup.visible = false;
-    this.group.add(this.haloGroup);
-  }
-
-  /** Puts out every stair lamp that stands lower than `y`. With no height, they all burn again. */
-  public snuffStairBelow(y = -Infinity): void {
-    for (const halo of this.haloGroup.children) halo.visible = halo.position.y > y;
   }
 
   private ropeSpan(b: MeshBuilder, p0: THREE.Vector3, p1: THREE.Vector3, sag: number): void {

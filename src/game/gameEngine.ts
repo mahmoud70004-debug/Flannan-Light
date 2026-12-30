@@ -11,6 +11,7 @@ import { AudioEngine, WeatherSoundController } from './audio';
 import { StFlannanChapel } from './chapel';
 import { GullSpawner } from './gulls';
 import type { SubtitleCue } from './interactables';
+import { Tex } from './tex';
 import { Island, SEA_Y } from './island';
 import { removeLightWalls } from './lightWalls';
 import { Lighthouse } from './lighthouse';
@@ -202,6 +203,7 @@ export class FlannanGameEngine implements Stage {
   private resizeObs: ResizeObserver;
   private lastHudSignature = '';
   private lastStatsEmitTime = -1;
+  private readonly beamDir = new THREE.Vector2();
   private readonly listenerFwd = new THREE.Vector3();
   private readonly listenerUp = new THREE.Vector3(0, 1, 0);
 
@@ -278,6 +280,9 @@ export class FlannanGameEngine implements Stage {
     this.airT = 0;
     if (seconds <= 0) this.updateAir(1);
   }
+
+  /** How fast the clouds go over: 1 is the weather, more is an evening passing. */
+  public skySpeed = 1;
 
   public setWeather(fog: number, rain: number, storm: number): void {
     this.fogDay = fog;
@@ -489,6 +494,9 @@ export class FlannanGameEngine implements Stage {
       this.director.begin(p, fresh);
     }
 
+    // Whatever is carried, swung or blown about keeps its own grain
+    for (const o of [...this.lighthouse.loose(), this.stormDebris.craneHookGroup, ...this.director.loose()]) Tex.anchor(o);
+
     // Every light, figure and paper is in the scene by now: compile once, behind the black.
     this.renderer.compile(this.scene, this.player.camera);
     // Textures too, or the first sight of a figure would cost a stumble at exactly the wrong moment.
@@ -543,6 +551,7 @@ export class FlannanGameEngine implements Stage {
 
     const lh = this.island.lighthousePosition();
     this.sun.position.copy(lh).addScaledVector(p.light_dir, 65);
+    this.sun.color.setHex(p.moon > 0.5 ? 0xdfe9f5 : 0xffffff);
     this.sun.target.position.copy(lh);
     this.sun.target.updateMatrixWorld();
 
@@ -797,9 +806,13 @@ export class FlannanGameEngine implements Stage {
 
     const p = this.air;
     this.sun.intensity = p.light_energy * (1 - this.undergroundBlend);
-    this.hemi.intensity = THREE.MathUtils.lerp(p.hemi, 0.03, this.undergroundBlend);
-    this.ambient.intensity = THREE.MathUtils.lerp(p.ambient_energy, 0.016, this.undergroundBlend);
-    const outside = p.fog_density * this.fogDay * this.fogScale;
+    // Indoors his eyes get used to it, and by day there is more to get used to
+    const eyes = 1 + this.indoorBlend * (0.45 + 1.5 * (1 - p.darkness));
+    this.hemi.intensity = THREE.MathUtils.lerp(p.hemi * eyes, 0.03, this.undergroundBlend);
+    this.ambient.intensity = THREE.MathUtils.lerp(p.ambient_energy * eyes, 0.016, this.undergroundBlend);
+    // The haze lies on the water: from the top of the tower he looks out over most of it
+    const height = THREE.MathUtils.smoothstep(this.player.head.position.y, this.island.topHeight() + 6, this.island.topHeight() + 17);
+    const outside = p.fog_density * this.fogDay * this.fogScale * (1 - 0.62 * height);
     const density = THREE.MathUtils.lerp(outside, Math.min(outside, underground ? 0.008 : 0.04), this.indoorBlend);
     (this.scene.fog as THREE.FogExp2).density = density;
     this.island.setSeaFogDensity(density);
@@ -811,6 +824,9 @@ export class FlannanGameEngine implements Stage {
       void AudioEngine.play('rag', -16);
     }
 
+    this.island.skySpeed = THREE.MathUtils.damp(this.island.skySpeed, this.skySpeed, 1.8, delta);
+    const beam = this.lighthouse.beamOnTheWater(this.beamDir);
+    this.island.setBeam(this.lighthouse.lanternWorld(), this.beamDir, beam);
     this.island.updateFrame(this.elapsed, this.player.head.position, this.lighthouse.lanternWorld());
 
     if (

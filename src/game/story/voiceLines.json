@@ -35,8 +35,9 @@
   "d4_2": { "text": "Oil, flour, a sack of coal. It's all down in the store for you.", "gap": 0.8 },
   "d4_3": { "text": "You look well. Sleeping? ... No. Nobody does, the first week.", "gap": 1.0 },
   "d4_4": { "text": "If the clockwork sticks, don't force it. Knock the frost off, then wind. It sticks for everyone.", "gap": 0.9 },
-  "d4_6": { "text": "Let me see your log. ... A lantern on the landing? There was no boat out that night, keeper. Not in that.", "gap": 1.2, "speed": 0.86 },
-  "d4_7": { "text": "Let me see your log. ... Nothing to report. That's what he always wrote.", "gap": 1.4, "speed": 0.86 },
+  "d4_6": { "text": "The mail boat says your light was out, the second night. Half an hour. ... What happened?", "gap": 0.5, "speed": 0.87 },
+  "d4_7": { "text": "The wind. ... Aye. That's what he used to tell me.", "gap": 1.4, "speed": 0.84 },
+  "d4_8": { "text": "A lantern? ... There was no boat out that night, keeper. Not in that.", "gap": 1.4, "speed": 0.85 },
   "d4_5": { "text": "I can't stay, the tide's turning. Three days. Keep her lit.", "gap": 0.6 },
 
   "d7_1": { "text": "I'm only here a minute. There's weather coming. A bad one.", "gap": 0.9, "speed": 0.86 },

@@ -109,6 +109,7 @@ export interface Stage {
   skippable: (() => void) | null;
 
   subtitle(cue: SubtitleCue | null, seconds?: number): void;
+  skySpeed: number;
   setMood(name: TimePresetName, seconds: number): void;
   setWeather(fog: number, rain: number, storm: number): void;
   fade(to: number, seconds: number): void;

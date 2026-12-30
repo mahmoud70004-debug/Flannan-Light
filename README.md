@@ -48,6 +48,6 @@ The lantern is never lit for the player. When it is dark and it is not in hand, 
 ## Jump to a scene
 Title screen, Menu, "Open a day". Or by address:
 - `?day=5` starts that morning. `?day=6&night=1` and `?day=10&night=1` start the two nights.
-- `?spawn=top&time=night` places you in the world with no story (`dock`, `gate`, `door`, `inside`, `store`, `bedroom`, `top`, `gallery`).
+- `?spawn=top&time=night` (`day`, `afternoon`, `dusk`, `night`) places you in the world with no story (`dock`, `gate`, `door`, `inside`, `store`, `bedroom`, `top`, `gallery`).
 
 Inspired by the 1900 disappearance of the Flannan Isles keepers. All characters in the game are fictional.

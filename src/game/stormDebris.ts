@@ -8,7 +8,7 @@ import { ensureClearOfWalkway } from './walkwayClearance';
 export class StormDebris {
   public group = new THREE.Group();
   private collision: CollisionWorld;
-  private craneHookGroup = new THREE.Group();
+  public readonly craneHookGroup = new THREE.Group();
   private cranePendulum = new HangingPendulum(2.4, 1.4, 0.12);
   private chainLinks: THREE.Mesh[] = [];
 
