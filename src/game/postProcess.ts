@@ -60,6 +60,7 @@ export class PostProcessPipeline {
       warm_gain: { value: 1.15 },
       dread: { value: 0 },
       eyelids: { value: 0 },
+      olive: { value: 0 },
     };
 
     const mat = new THREE.ShaderMaterial({
@@ -100,6 +101,7 @@ export class PostProcessPipeline {
         uniform float warm_gain;
         uniform float dread;
         uniform float eyelids;
+        uniform float olive;
 
         varying vec2 vUv;
 
@@ -162,6 +164,14 @@ export class PostProcessPipeline {
           return vec3(pow(x, 0.86) * 1.02, pow(x, 1.12) * 0.80, pow(x, 1.62) * 0.55);
         }
 
+        // Under the island there is one colour, and everything is made of it.
+        vec3 oliveTone(float v) {
+          float x = clamp(v, 0.0, 1.0);
+          vec3 lo = mix(vec3(0.012, 0.016, 0.004), vec3(0.150, 0.165, 0.030), smoothstep(0.0, 0.30, x));
+          vec3 hi = mix(lo, vec3(0.400, 0.430, 0.075), smoothstep(0.22, 0.62, x));
+          return mix(hi, vec3(0.735, 0.765, 0.255), smoothstep(0.58, 1.0, x));
+        }
+
         float lumaAt(vec2 uv) {
           return lumaOf(sampleSrgb(uv));
         }
@@ -195,13 +205,16 @@ export class PostProcessPipeline {
 
         void main() {
           vec2 px = 1.0 / uTexSize;
-          vec3 src = sampleSrgb(vUv);
+          // and the eye takes it in by dabs, not by points
+          vec2 dab = floor(vUv * uTexSize / vec2(4.0, 2.0));
+          vec2 at = vUv + (vec2(hash21(dab), hash21(dab + 41.7)) - 0.5) * vec2(2.6, 1.5) * px * olive;
+          vec3 src = sampleSrgb(at);
           float warm = clamp(((src.r - src.b) - 0.07) * 3.1, 0.0, 1.0) * warm_gain;
           float l = lumaOf(src);
-          float nL = lumaAt(vUv + vec2(px.x, 0.0));
-          float nR = lumaAt(vUv - vec2(px.x, 0.0));
-          float nU = lumaAt(vUv + vec2(0.0, px.y));
-          float nD = lumaAt(vUv - vec2(0.0, px.y));
+          float nL = lumaAt(at + vec2(px.x, 0.0));
+          float nR = lumaAt(at - vec2(px.x, 0.0));
+          float nU = lumaAt(at + vec2(0.0, px.y));
+          float nD = lumaAt(at - vec2(0.0, px.y));
           float edge = abs(l - nL) + abs(l - nR) + abs(l - nU) + abs(l - nD);
 
           float lum = l * brightness;
@@ -262,7 +275,7 @@ export class PostProcessPipeline {
           float bVal = bayer4(bx + by * 4);
 
           if (mode == 1) {
-            float g = (hash21(vec2(p) + floor(uTime * 12.0) * 17.0) - 0.5) * (grain + dread * 0.05);
+            float g = (hash21(vec2(p) + floor(uTime * 12.0) * 17.0) - 0.5) * (grain + dread * 0.05 + olive * 0.03);
             float t4 = (bVal + 0.5) / 16.0 - 0.5;
             float q = float(photo_levels - 1);
             float v = clamp(lum + g, 0.0, 1.0) * q + t4 * (dither_amount * 0.50);
@@ -270,7 +283,8 @@ export class PostProcessPipeline {
             float vq = floor(v + 0.5) / q;
             vec3 graded = mix(ramp(vq), lamplight(vq), warmMix);
             // Preserve crisp shadow depth and cool slate separation
-            vec3 naturalHint = mix(vec3(l), src, 0.24);
+            graded = mix(graded, oliveTone(vq), olive);
+            vec3 naturalHint = mix(vec3(l), src, 0.24 * (1.0 - olive));
             gl_FragColor = vec4(mix(graded, graded * (0.86 + naturalHint * 0.22), 0.30), 1.0);
           } else {
             float threshold = (bVal + 0.5) / 16.0;
@@ -280,6 +294,7 @@ export class PostProcessPipeline {
             int idx = int(lo) + ((v - lo) > threshold ? 1 : 0);
             idx = clamp(idx, 0, levels - 1);
             gl_FragColor = vec4(mix(tone(idx), lamplight(float(idx) / float(levels - 1)), warm), 1.0);
+            gl_FragColor.rgb = mix(gl_FragColor.rgb, oliveTone(float(idx) / float(levels - 1)), olive);
           }
         }
       `,
@@ -307,6 +322,11 @@ export class PostProcessPipeline {
     this.uniforms.rain.value = rain;
     this.uniforms.mode.value = settings.look_mode;
     this.uniforms.edge_strength.value = settings.look_mode === 1 ? 0.11 : 0.78;
+  }
+
+  /** Points the renderer at the picture the scene is drawn into. */
+  public aim(renderer: THREE.WebGLRenderer): void {
+    renderer.setRenderTarget(this.target);
   }
 
   public render(renderer: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.Camera, timeSec: number): void {

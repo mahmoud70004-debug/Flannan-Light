@@ -318,6 +318,39 @@ export const Tex = {
     });
   },
 
+  // Stone as a painter would lay it in: short flat dabs, one over another, each of one tone
+  dabs(): TexEntry {
+    const S = 256;
+    return makeTex(S, 'dabs_v2', (x, y) => {
+      let tone = 0.5;
+      let top = -1;
+      for (const [cw, ch, seed] of [[32, 16, 3], [16, 8, 41]] as const) {
+        const gx = Math.floor(x / cw);
+        const gy = Math.floor(y / ch);
+        for (let j = -1; j <= 1; j++) {
+          for (let i = -1; i <= 1; i++) {
+            const nx = S / cw;
+            const ny = S / ch;
+            const cx = (((gx + i) % nx) + nx) % nx;
+            const cy = (((gy + j) % ny) + ny) % ny;
+            const h = (k: number) => texHash(cx * 7 + seed + k * 31, cy * 13 + seed * 3 + k * 17);
+            const rank = h(1) + (seed === 41 ? 0.12 : 0);
+            if (rank <= top || (seed === 41 && h(5) > 0.62)) continue;
+            const dx = x - (gx + i + 0.5 + (h(2) - 0.5) * 0.7) * cw;
+            const dy = y - (gy + j + 0.5 + (h(3) - 0.5) * 0.7) * ch;
+            const a = (h(4) - 0.5) * 0.9;
+            const u = dx * Math.cos(a) + dy * Math.sin(a);
+            const v = -dx * Math.sin(a) + dy * Math.cos(a);
+            if (Math.abs(u) > cw * 0.72 || Math.abs(v) > ch * 0.62) continue;
+            top = rank;
+            tone = 0.34 + h(6) * 0.36 + (u / cw) * 0.1;
+          }
+        }
+      }
+      return tone + (texHash(x, y) - 0.5) * 0.07;
+    });
+  },
+
   // Storm-swept Hebridean island turf with heather clumps, grass tufts & scree pebbles
   islandTurf(): TexEntry {
     const S = 256;
@@ -607,6 +640,27 @@ export const Tex = {
           reflectedLight.indirectDiffuse *= uIndirectScale;
           reflectedLight.indirectSpecular *= uIndirectScale;`,
         );
+    };
+    return mat;
+  },
+
+  /** What is under the island. The colour's alpha says how much of the faint light down there falls on each point. */
+  cave(tileM: number, tint: number, anchor: THREE.Matrix4 | null = null): THREE.MeshStandardMaterial {
+    const mat = this.material(this.dabs(), 'dabs', tileM, tint, 1.1, true, 1, anchor);
+    mat.userData.anchorTo = (at: THREE.Matrix4) => this.cave(tileM, tint, at);
+    const base = mat.onBeforeCompile;
+    mat.customProgramCacheKey = () => `cave_v2_${tileM.toFixed(3)}${anchor ? '_anchored' : ''}`;
+    mat.onBeforeCompile = (shader, renderer) => {
+      base.call(mat, shader, renderer);
+      shader.fragmentShader = shader.fragmentShader.replace(
+        'reflectedLight.indirectDiffuse *= uIndirectScale;',
+        'reflectedLight.indirectDiffuse *= vColor.a * 28.0;',
+      );
+      // No sky and no beam comes down here, whatever their cones say
+      shader.fragmentShader = shader.fragmentShader.replace(
+        '#include <lights_fragment_begin>',
+        THREE.ShaderChunk.lights_fragment_begin.replace('( NUM_SPOT_LIGHTS > 0 )', '( 0 > 1 )').replace('( NUM_DIR_LIGHTS > 0 )', '( 0 > 1 )'),
+      );
     };
     return mat;
   },

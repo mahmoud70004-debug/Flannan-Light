@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { DAYS, diaryText, DOCS } from '../game/story/script';
-import type { CardView, ChoiceView, PageView, SignalView, WorkGesture, WorkView } from '../game/story/stage';
+import type { CardView, ChoiceView, PageView, SignalView, TalkView, WorkGesture, WorkView } from '../game/story/stage';
 import { IconClose } from './Icons';
 
 /** The title over black at the start of each day. */
@@ -176,6 +176,38 @@ export const ChoicePanel: React.FC<{
     ))}
   </div>
 );
+
+/** What is said below. It is not heard; it is only there, in a frame, in the colour of the place. */
+export const TalkBox: React.FC<{ talk: TalkView; keys: boolean; onPick: (i: 0 | 1) => void }> = ({ talk, keys, onPick }) => {
+  const over = talk.shown >= talk.text.length;
+  return (
+    <div
+      className="absolute inset-x-0 bottom-0 z-45 flex flex-col items-center gap-2 px-4 pointer-events-none font-below"
+      style={{ paddingBottom: 'max(0.9rem, env(safe-area-inset-bottom, 0px))' }}
+    >
+      <div className={`talk-frame relative w-full ${talk.aside ? 'max-w-[420px]' : 'max-w-[600px]'} px-6 py-3 sm:px-9 sm:py-4 text-center text-[25px] sm:text-[31px] leading-[1.02] text-balance`}>
+        <span>{talk.text.slice(0, talk.shown)}</span>
+        <span className="opacity-0">{talk.text.slice(talk.shown)}</span>
+        {over && !talk.replies && !talk.aside && <span className="talk-next absolute right-2.5 bottom-2" aria-hidden />}
+      </div>
+      {talk.replies && (
+        <div className="w-full max-w-[600px] grid grid-cols-2 gap-2">
+          {talk.replies.map((r, i) => (
+            <button
+              key={r}
+              type="button"
+              onClick={() => onPick(i as 0 | 1)}
+              className="talk-reply pointer-events-auto min-h-[46px] px-3 py-1 text-[22px] sm:text-[26px] leading-[1] cursor-pointer"
+            >
+              {keys && <span className="mr-2 opacity-60">{i + 1}</span>}
+              {r}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+};
 
 /** Christopher's diary, and what he has found of the man before him. */
 export const JournalModal: React.FC<{

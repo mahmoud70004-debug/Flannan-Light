@@ -23,6 +23,7 @@ export type TaskId =
   | 'cylinder'
   | 'martin'
   | 'store'
+  | 'below'
   | 'baro'
   | 'horn'
   | 'telescope'
@@ -74,6 +75,8 @@ export interface DayScript {
   places?: Partial<Record<TaskId, string>>;
   choice?: LogChoice;
   signal?: SignalScript;
+  /** The first thing he thinks. */
+  waking?: string;
   log: string;
   /** Written by itself after the keeper lifts the pen. */
   logTail?: string;
@@ -87,6 +90,7 @@ export const TASK_TITLES: Record<TaskId, string> = {
   cylinder: 'Play the cylinder by the bed',
   martin: 'Speak with Martin',
   store: 'Fetch the oil can',
+  below: 'Find out where the water comes in',
   baro: 'Tap the barometer and see what weather is coming',
   horn: 'Sound the foghorn',
   telescope: 'Look for ships through the telescope',
@@ -107,6 +111,7 @@ export const TASK_PLACES: Record<TaskId, string> = {
   cylinder: 'Bedroom, ground floor',
   martin: 'Outside, by the gate',
   store: 'In the store, down the stone stair',
+  below: 'Behind the casks, in the store',
   baro: 'On the wall by the front door',
   horn: 'On the gallery, outside the lamp room',
   telescope: 'On the gallery, outside the lamp room',
@@ -158,8 +163,41 @@ export const DAYS: Record<number, DayScript> = {
     glassNote: 'Rising.',
     fog: 0.75,
     rain: 0.05,
-    storm: 0.2,
-    tasks: ['signal', 'light', 'watch', 'log', 'sleep'],
+    storm: 0.3,
+    waking: 'The sea was over the rocks all night. I had better see that the store is dry.',
+    tasks: ['store', 'below', 'light', 'log', 'sleep'],
+    titles: { store: 'There is water in the store. Move the casks out of it' },
+    places: { store: 'Down the stone stair, in the back room, against the wall' },
+    log: 'Gale blew itself out. Sea water in the store. Moved three casks. Lamp lit before dark.',
+    choice: { options: ['It came in under the west wall.', 'There is a door behind the west wall. I have bolted it.'], diary:
+      'I have written that there is a door. I have not written what is behind it, because they would send a man to look, and it would not be fair to him.\n\nIt spoke very civilly. I keep coming back to that. It never once said that it was one of them.\n\nTwo bolts. I felt them both go home.' },
+    diary:
+      'It is not in the log. I wrote that water came in, which is true.\n\nIt spoke very civilly. I keep coming back to that. It never once said that it was one of them.\n\nTwo bolts. I felt them both go home.',
+  },
+  4: {
+    card: 'Boat day',
+    glass: 29.6,
+    glassNote: 'Falling.',
+    fog: 1,
+    rain: 0.3,
+    storm: 0.45,
+    tasks: ['martin', 'store', 'clock', 'light', 'log', 'sleep'],
+    titles: { store: 'Carry the crate down to the back of the store', clock: 'The clockwork is frozen. Knock the ice off and wind it' },
+    places: { store: 'It is where Martin stood, by the gate' },
+    log: 'Tender landed. Oil, flour, one sack of coal. Superintendent did not stay. Clockwork stuck with frost, now freed.',
+    choice: { options: ['Store in good order.', 'The door in the store was open this morning. I had bolted it.'] },
+    diary:
+      'It was open. I have been over it and over it. The bolts are on my side.\n\nI had a whole speech ready for him, and then he was here and I could not find a word of it.\n\nI stood at the head of the stair until I could not see the boat, and then I stood there some time longer.',
+  },
+  5: {
+    card: 'Low oil',
+    glass: 29.4,
+    glassNote: 'Falling.',
+    fog: 0.85,
+    rain: 0.1,
+    storm: 0.35,
+    waking: 'I listened for the door all night. I did not hear it.',
+    tasks: ['store', 'oil', 'signal', 'light', 'watch', 'log', 'sleep'],
     titles: { watch: 'The clockwork has stopped. Turn the lens by hand' },
     places: { watch: 'Lamp room' },
     signal: {
@@ -171,40 +209,10 @@ export const DAYS: Record<number, DayScript> = {
       ],
       then: 'STEAMER TONIGHT . KEEP HER TURNING',
     },
-    log: 'Calm, then fog. Clockwork failed. Turned the lens by hand until the steamer was past.',
-    choice: { options: ['Alone all night.', 'Somebody sat behind me.'] },
+    log: 'Oil brought up from the store. Clockwork failed. Turned the lens by hand until the steamer was past.',
+    choice: { options: ['Alone all night.', 'Somebody came up and sat behind me.'] },
     diary:
-      'I carried the chair down again. Seventy-two steps, and it is heavier than it looks.\n\nI heard it come up. I heard every step, and I did not turn round, because I had the ship to think of. That is what I shall say if I am asked.',
-  },
-  4: {
-    card: 'Boat day',
-    glass: 29.6,
-    glassNote: 'Falling.',
-    fog: 1,
-    rain: 0.3,
-    storm: 0.45,
-    tasks: ['martin', 'store', 'clock', 'light', 'log', 'sleep'],
-    titles: { store: 'Carry the crate down to the store', clock: 'The clockwork is frozen. Knock the ice off and wind it' },
-    places: { store: 'It is where Martin stood, by the gate' },
-    log: 'Tender landed. Oil, flour, one sack of coal. Superintendent did not stay. Clockwork stuck with frost, now freed.',
-    diary:
-      'I had a whole speech ready for him, and then he was here and I could not find a word of it.\n\nI stood at the head of the stair until I could not see the boat, and then I stood there some time longer.',
-  },
-  5: {
-    card: 'Low oil',
-    glass: 29.4,
-    glassNote: 'Falling.',
-    fog: 1.1,
-    rain: 0.35,
-    storm: 0.55,
-    tasks: ['store', 'oil', 'light', 'log', 'sleep'],
-    log: 'Oil brought up from the store.',
-    choice: {
-      options: ['Rats in the store.', 'There was someone in the store.'],
-      diary:
-        'I have written that there was someone in the store. Now that it is written, I find I would give a good deal for it to have been a rat.\n\nI have put the sea chest against the door.',
-    },
-    diary: 'It was a rat.\n\nIt was a rat. I have written it in the log, and so it is so.\n\nI have put the sea chest against the door.',
+      'I carried the chair down again. The seat of it was wet, and the wet was salt.\n\nI heard it come up. I heard every step, all seventy-two, and I did not turn round, because I had the ship to think of. That is what I shall say if I am asked.\n\nI have put the sea chest against the stair door.',
   },
   6: {
     card: 'The glass is falling',
@@ -421,3 +429,59 @@ export const THOUGHTS = {
   dark: 'Too dark. I want the lantern.',
   hornAnswer: '...That was not the sea.',
 } as const;
+
+/** Where he is, as the waymarks and his thoughts divide the place up. */
+export type Zone = 'top' | 'gallery' | 'spiral' | 'cellar' | 'shed' | 'ground' | 'out';
+
+export interface Murmur {
+  at: Zone;
+  text: string;
+  /** Not before this is done, and not once that is. */
+  after?: TaskId;
+  before?: TaskId;
+}
+
+/**
+ * What goes through his head. At first it is all sense: he counts, he checks, he makes small jokes with nobody. It
+ * is worth hearing how plain he is, so that it can be heard when he is not.
+ */
+export const MURMURS: Record<number, Murmur[]> = {
+  1: [
+    { at: 'top', after: 'light', text: 'Six hours, and then wind her again. It is not a hard life.' },
+    { at: 'gallery', after: 'watch', text: 'That is the last voice I shall hear until Thursday.' },
+    { at: 'spiral', after: 'watch', text: 'Seventy-two. He was right about the steps.' },
+    { at: 'ground', after: 'watch', text: 'One chair, one cup, one bed. They have thought of everything.' },
+    { at: 'ground', after: 'log', text: 'It is louder with the door shut. I had not expected that.' },
+  ],
+  2: [
+    { at: 'ground', before: 'baro', text: 'Tea first. No. The glass first, and then tea.' },
+    { at: 'shed', before: 'store', text: 'Nine casks, four sacks, two cans. I will count them once a week and no oftener.' },
+    { at: 'cellar', after: 'store', text: 'Full, and heavier than it looks. I had better not stop on the stair.' },
+    { at: 'spiral', after: 'store', text: 'I could rig a line and haul the oil up outside. In a flat calm. In June.' },
+    { at: 'top', after: 'oil', text: 'She takes two gallons a night. I take rather less.' },
+    { at: 'ground', after: 'light', text: 'I said good night to the lamp. There was nobody else to say it to.' },
+  ],
+  3: [
+    { at: 'ground', before: 'store', text: 'No slates gone, no glass broken. We came through that better than I did.' },
+    { at: 'shed', before: 'store', text: 'I can smell the sea from here. It ought to smell of paraffin.' },
+    { at: 'cellar', before: 'store', text: 'Everything is where I left it. Only the back room is wet.' },
+    { at: 'shed', after: 'below', text: 'It is still daylight. I had thought it would be night.' },
+    { at: 'spiral', after: 'below', text: 'The lamp. Whatever else there is, there is the lamp.' },
+    { at: 'top', after: 'light', text: 'They can hear the clock. It said that they can hear the clock.' },
+    { at: 'ground', after: 'light', text: 'I shall write it down in the morning. No. I shall write it down now.' },
+  ],
+  4: [
+    { at: 'ground', before: 'martin', text: 'It is cold for a room with no window open.' },
+    { at: 'out', after: 'martin', before: 'store', text: 'He would have stayed for tea if I had asked him properly.' },
+    { at: 'shed', after: 'store', text: 'The prints come out of the door, and as far as the stair. None of them go back.' },
+    { at: 'spiral', after: 'store', text: 'I drew the bolts across. I remember the cold of them.' },
+    { at: 'top', after: 'light', text: 'Somebody always opens it for them. That is what it said.' },
+  ],
+  5: [
+    { at: 'ground', before: 'store', text: 'They have come up in the night, as far as my door. They stopped there.' },
+    { at: 'shed', after: 'store', text: 'The tracks are dry at the edges. They were made hours ago, while I slept.' },
+    { at: 'spiral', after: 'store', text: 'Bare feet. In December.' },
+    { at: 'gallery', after: 'signal', text: 'So said the last man.' },
+    { at: 'ground', after: 'watch', text: 'I did not look round. I should like that to be understood.' },
+  ],
+};

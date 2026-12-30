@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
 import test from 'node:test';
 import { SceneRunner, type Scene } from './runner';
-import { DAYS, diaryText, DOCS, LAST_DAY, logText, TASK_PLACES, TASK_TITLES, voiceLine, type VoiceId } from './script';
+import { everyLine } from './belowScript';
+import { DAYS, diaryText, DOCS, LAST_DAY, logText, MURMURS, TASK_PLACES, TASK_TITLES, voiceLine, type VoiceId } from './script';
 import { copyOfStroke, PLAIN_STROKE, type Stroke } from './slate';
 import voices from './voiceLines.json';
 
@@ -86,6 +87,18 @@ test('every stroke copied from his own stays on the slate', () => {
       const c = copyOfStroke(s, n);
       assert.equal(c.length, s.length);
       for (const v of c) assert.ok(v >= 0 && v <= 1, `copy ${n}: ${v}`);
+    }
+  }
+});
+
+test('the one below never counts itself among the others', () => {
+  for (const line of everyLine()) assert.doesNotMatch(line, /\b(we|us|our|ours|ourselves)\b/i, line);
+});
+
+test('no thought waits on a job the day does not have', () => {
+  for (const [d, lines] of Object.entries(MURMURS)) {
+    for (const m of lines) {
+      for (const t of [m.after, m.before]) assert.ok(!t || DAYS[Number(d)].tasks.includes(t), `day ${d}: ${m.text}`);
     }
   }
 });

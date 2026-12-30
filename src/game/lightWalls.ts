@@ -108,7 +108,7 @@ export function openLine(a: P3, b: P3, doors: DoorsOpen): number {
   t = (-5.38 - a.z) / d.z;
   if (t > 0 && t < 1) {
     const c = at(t);
-    if (c.y < GROUND) g *= band(c.x - 4.3, 0.55) * (1 - smooth(-1.32, -1.2, c.y)) * doors.w;
+    if (c.y < GROUND && c.x > -0.7) g *= band(c.x - 4.3, 0.55) * (1 - smooth(-1.32, -1.2, c.y)) * doors.w;
   }
   return g;
 }
@@ -204,7 +204,7 @@ float wallOpenLine( vec3 lightView, vec3 surfaceView ) {
   t = ( -5.38 - a.z ) / d.z;
   if ( t > 0.0 && t < 1.0 ) {
     vec3 c = a + d * t;
-    if ( c.y < ${f(GROUND)} ) g *= wallBand( c.x - 4.3, 0.55 ) * ( 1.0 - smoothstep( -1.32, -1.2, c.y ) ) * uWallDoors.w;
+    if ( c.y < ${f(GROUND)} && c.x > -0.7 ) g *= wallBand( c.x - 4.3, 0.55 ) * ( 1.0 - smoothstep( -1.32, -1.2, c.y ) ) * uWallDoors.w;
   }
   return g;
 }

@@ -22,13 +22,17 @@ npm run build
   - `voiceLines.json` every spoken line.
   - `director.ts` what happens and when. Scenes are generators run on game time by `runner.ts`.
   - `handwork.ts` the jobs done with the hand on screen: wiping, winding, the match, the oil, the slate, the horn.
+  - `under.ts` what happens under the store: the casks, the wall, the door, the line where all sound stops, the talk.
+    `belowScript.ts` is what is said down there; `sitter.ts` is who says it.
   - `slate.ts` the salt on the window and the strokes on the slate.
   - `figures.ts`, `props.ts` the people and the things.
+- `src/game/tunnel.ts` the walled-up door, the old stair and the rock below it.
 - `src/components/` the title screen, the HUD, pages and menus.
 - `tools/audio/` scripts that record the voice lines and synthesise the effects.
 - `tools/figures/` Martin, the other one and the keeper's hand, sculpted as distance fields and built in Blender. After a change:
   `pip install bpy scikit-image scipy pillow`, then `python tools/figures/build.py stand public/assets/models` (also `row`, `other`, and `hand` with `SIZE=512`).
   It also leaves its textures and a `.blend` in that folder; only the `.glb` files belong in the game.
+- `tools/below/` the rock and the one who sits in it, sculpted the same way: `python tools/below/carve.py public/assets/models`, then `sitter.py`.
 - `docs/` earlier design documents. They were written for the Godot version and describe intent, not the current code.
 
 ## Controls

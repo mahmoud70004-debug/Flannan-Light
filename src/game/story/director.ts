@@ -3,6 +3,7 @@ import { AudioEngine, type PlayingSound } from '../audio';
 import { FLAME_DROP } from '../lantern';
 import { Lighthouse } from '../lighthouse';
 import { MeshBuilder } from '../meshBuilder';
+import { Below } from '../tunnel';
 import type { InteractableTarget } from '../physics';
 import { strokeAt } from './oars';
 import { MartinFigure, PresenceFigure, type Figure } from './figures';
@@ -18,13 +19,16 @@ import {
   logText,
   TASK_PLACES,
   TASK_TITLES,
+  MURMURS,
   THOUGHTS,
   voiceLine,
   type DayScript,
+  type Zone,
   type TaskId,
   type VoiceId,
 } from './script';
 import type { SavedProgress, Stage } from './stage';
+import { NOTHING_YET, Under } from './under';
 
 /** Seconds from the lighting of the lamp to full night. */
 const NIGHTFALL = 120;
@@ -69,6 +73,7 @@ export class Director {
   private boatSwell = 0;
   private skipOpening = false;
   private readonly hands: Handwork;
+  private readonly under: Under;
   private choices: Record<number, 0 | 1> = {};
   private stroke: Stroke | null = null;
   /** Something to walk toward that is not a task, or null to go by the open task. */
@@ -88,6 +93,23 @@ export class Director {
     this.glow.position.set(0, TOP + 1.95, 0);
     st.lighthouse.group.add(this.glow);
     this.hands = new Handwork(st, this.props);
+    this.under = new Under(st, {
+      scenes: this.scenes,
+      hands: this.hands,
+      day: () => this.day,
+      night: () => this.night,
+      isOpen: (t) => this.open(t),
+      finish: (t) => this.finish(t),
+      save: () => this.save(),
+      think: (text, s) => this.think(text, s),
+      direct: (text, at, lead) => this.direct(text, at, lead),
+      refresh: () => this.refreshObjective(),
+      station: (o) => {
+        this.station(o);
+        return this.spots.get(o.id)!;
+      },
+      prints: (path, stride) => this.props.addPrints(path, stride),
+    });
   }
 
   public giveHand(glove: THREE.Object3D): void {
@@ -155,6 +177,8 @@ export class Director {
   }
 
   private think(text: string, seconds = 3.2): void {
+    this.under.said();
+    this.lastWord = this.st.elapsed;
     this.st.subtitle({ text, kind: 'thought' }, seconds);
   }
 
@@ -233,12 +257,13 @@ export class Director {
     // On the first day Martin gives him one thing at a time
     if (this.day === 1 && !list.slice(0, list.indexOf(t)).every((x) => this.done.has(x))) return false;
     if (t === 'light') return list.every((x) => ['light', 'watch', 'log', 'sleep'].includes(x) || this.done.has(x));
-    if (t === 'watch') return ok('light') && (this.day !== 3 || this.stalled);
+    if (t === 'watch') return ok('light') && (this.day !== 5 || this.stalled);
     if (t === 'log') return ok('light') && ok('watch');
     if (t === 'sleep') return ok('log');
     if (this.day === 9 && t === 'signal') return ok('store');
     if (t === 'oil') return ok('store');
     if (this.day === 2 && t === 'store') return ok('baro');
+    if (t === 'below') return ok('store');
     return true;
   }
 
@@ -279,10 +304,11 @@ export class Director {
     const id = ({ lens: 'pane', light: 'optic', watch: null, sleep: 'bed', cylinder: this.day >= 11 ? null : 'cylinder' } as Record<string, string | null>)[next];
     if (id === null) {
       if (next === 'cylinder') return this.W(V(0, TOP + 1.2, 0));
-      return this.day === 3 ? this.spots.get('clock')?.getWorldPosition(V(0, 0, 0)) ?? null : this.W(polar(-8, 3.5, TOP + 1.2));
+      return this.day === 5 ? this.spots.get('clock')?.getWorldPosition(V(0, 0, 0)) ?? null : this.W(polar(-8, 3.5, TOP + 1.2));
     }
     const key = id ?? next;
-    if (key === 'store') return this.storeSpot;
+    if (key === 'store') return this.day === 3 ? this.W(V(-4.3, -2.6, -7.83)) : this.storeSpot;
+    if (key === 'below') return this.W(Below.DOOR_AT.clone().add(V(0.2, 0.2, 0)));
     if (key === 'martin') return this.martin.visible && this.day !== 12 ? this.martin.eyeWorld().add(V(0, 0.42, 0)) : this.day === 12 ? this.W(V(0, TOP + 1.2, 0)) : null;
     const a = this.spots.get(key);
     return a ? a.getWorldPosition(V(0, 0, 0)) : null;
@@ -294,22 +320,46 @@ export class Director {
   /** Nothing is written over what he is looking at while it stands there. */
   private unguided = false;
 
+  private zoneOf(l: THREE.Vector3): Zone {
+    const lh = this.st.lighthouse;
+    const rad = Math.hypot(l.x, l.z);
+    if (l.y > TOP - 0.12 && rad < Lighthouse.RAIL_R + 0.6) return rad < Lighthouse.LANTERN_R + 0.02 ? 'top' : 'gallery';
+    if (l.y < -0.6 && l.z < 1 && l.x < 8 && lh.isUnderground(lh.group.localToWorld(l.clone()))) return 'cellar';
+    if (rad < Lighthouse.R_IN + 0.1 && l.y > 0.12) return 'spiral';
+    if (l.x > 3.3 && l.z < 1.3 && l.y < 3 && l.x < 7) return 'shed';
+    if (lh.isIndoors(lh.group.localToWorld(l.clone()))) return 'ground';
+    return 'out';
+  }
+
+  private lastWord = -99;
+  private murmured = new Set<number>();
+
+  /**
+   * What goes through his head while he works. A line belongs to a place and to a stretch of the day's work, and
+   * waits until nothing else is being said.
+   */
+  private murmur(): void {
+    const st = this.st;
+    const lines = MURMURS[this.day];
+    if (!lines || this.night || st.controls !== 'free' || st.page || st.card || st.talk || this.martin.visible || this.under.away) return;
+    if (st.elapsed - this.lastWord < 15 || st.dread > 0.3 || this.scenes.isRunning('main') || this.scenes.isRunning('light')) return;
+    const zone = this.zoneOf(this.local());
+    const i = lines.findIndex(
+      (m, k) => !this.murmured.has(k) && m.at === zone && (!m.after || this.done.has(m.after)) && (!m.before || !this.done.has(m.before)),
+    );
+    if (i < 0) return;
+    this.murmured.add(i);
+    this.think(lines[i].text, 2.2 + lines[i].text.length * 0.042);
+  }
+
   /** The next thing to walk toward: the goal itself, or the door or the turn of the stair that leads to it. */
   public waypoint(): THREE.Vector3 | null {
     const goal = this.goal();
-    if (!goal || this.unguided) return null;
+    if (!goal || this.unguided || this.under.away) return null;
     // Above it, so as not to cover what he is meant to see
     if (this.sight && this.onGallery()) return goal.add(V(0, 1 + 0.1 * goal.distanceTo(this.st.player.position), 0));
     const lh = this.st.lighthouse;
-    const zone = (l: THREE.Vector3): 'top' | 'gallery' | 'spiral' | 'cellar' | 'shed' | 'ground' | 'out' => {
-      const rad = Math.hypot(l.x, l.z);
-      if (l.y > TOP - 0.12 && rad < Lighthouse.RAIL_R + 0.6) return rad < Lighthouse.LANTERN_R + 0.02 ? 'top' : 'gallery';
-      if (l.y < -0.6 && l.z < 1 && l.x < 8) return 'cellar';
-      if (rad < Lighthouse.R_IN + 0.1 && l.y > 0.12) return 'spiral';
-      if (l.x > 3.3 && l.z < 1.3 && l.y < 3 && l.x < 7) return 'shed';
-      if (lh.isIndoors(lh.group.localToWorld(l.clone()))) return 'ground';
-      return 'out';
-    };
+    const zone = (l: THREE.Vector3) => this.zoneOf(l);
     const me = this.local();
     const here = zone(me);
     const target = lh.group.worldToLocal(goal.clone());
@@ -317,6 +367,10 @@ export class Director {
     const there = zone(target.y > -0.2 && target.y < 2.4 ? target.clone().setY(0.05) : target);
     // The foot of the stair stands between him and the back of the room
     if (here === 'ground' && there === 'ground' && me.z > 1.35 && me.x < 0.1 && target.z < 1) return this.W(V(0.3, 1.4, 0.8));
+    // In at the store door and round the end of the wall, to whatever is in the back room
+    if (here === 'cellar' && there === 'cellar' && target.x < -0.4 && me.x > -0.35) {
+      return this.W(me.x > 1.9 && me.z > -6.9 ? V(3.7, CELLAR + 1.4, -7.6) : V(-0.9, CELLAR + 1.4, -8));
+    }
     if (here === there) return here === 'out' ? this.alongTheWalk(goal) : here === 'top' || here === 'gallery' ? this.roundTheLens(target) : goal;
     const go = (p: THREE.Vector3) => this.W(p);
     const up = there === 'top' || there === 'gallery' || there === 'spiral';
@@ -348,6 +402,8 @@ export class Director {
         if (there !== 'cellar') return go(me.z < -0.5 ? V(4.4, 1.3, 0) : shedDoor);
         return go(me.x < 3.95 ? V(4.45, 1.3, 0) : V(4.3, -1.4, -3.4));
       case 'cellar':
+        if (me.x < 0.2) return go(V(0.9, CELLAR + 1.4, -8));
+        if (me.x < 2 && me.z < -5.2) return go(V(3.4, CELLAR + 1.4, -7.7));
         return go(me.z < -5.2 ? V(4.3, CELLAR + 1.4, -4.5) : V(4.3, 1.2, 0));
       default:
         return me.z > 0 && me.y > -0.5 && Math.hypot(me.x, me.z - 3.8) < 2.4 ? go(V(0, 1.4, 2.2)) : this.alongTheWalk(go(V(0, 1.4, 3.8)));
@@ -401,7 +457,7 @@ export class Director {
 
   /** Everything of his that is ever carried or moved. */
   public loose(): THREE.Object3D[] {
-    return [this.props.root, this.boat, this.martin.root];
+    return [this.props.root, this.boat, this.martin.root, ...this.under.loose()];
   }
 
   private finish(t: TaskId): void {
@@ -427,6 +483,7 @@ export class Director {
       finished: this.finished,
       choices: { ...this.choices },
       stroke: this.stroke,
+      below: { ...this.under.known, said: [...this.under.known.said], seen: [...this.under.known.seen] },
     };
   }
 
@@ -438,6 +495,7 @@ export class Director {
     this.finished = p.finished;
     this.choices = { ...p.choices };
     this.stroke = p.stroke;
+    this.under.known = { ...NOTHING_YET, ...p.below, said: [...(p.below?.said ?? [])], seen: [...(p.below?.seen ?? [])] };
     this.day = Math.min(Math.max(1, p.day), LAST_DAY);
     if (opening) {
       this.scenes.run(this.opening(), 'main');
@@ -630,6 +688,7 @@ export class Director {
     st.page = null;
     st.signal = null;
     st.choice = null;
+    st.talk = null;
     st.scope = false;
     st.eyelids = 0;
     st.dread = 0;
@@ -652,6 +711,8 @@ export class Director {
     st.fade(1, 0);
     st.objective = '';
     this.unguided = false;
+    this.murmured.clear();
+    this.lastWord = st.elapsed;
     this.resetProps();
     this.save();
     const ashore = n === 1 && !this.done.has('martin');
@@ -667,10 +728,6 @@ export class Director {
     if (lit) {
       st.lighthouse.toggleTableLantern(true);
       if (n > 1 && n < LAST_DAY) st.setMood('night', NIGHTFALL);
-    } else if (n === 3) {
-      // The lights call at dusk, so on this day he has slept until there is not much of it left
-      this.waned = true;
-      st.setMood('afternoon', 0);
     } else this.wane(0);
     st.setWeather(d.fog, d.rain, d.storm);
     // Until he raps on it the needle hangs where it hung last night
@@ -700,9 +757,10 @@ export class Director {
     st.fade(0, ashore ? 2.4 : 0.4);
     st.controls = 'free';
     if (st.eyelids > 0) this.scenes.run(this.wake(), 'wake');
-    if (n === 3 && !lit) {
-      yield 2.6;
-      this.think('I have slept half the day away.', 3.2);
+    const first = d.waking;
+    if (first && !ashore && done.length === 0) {
+      yield 2.4;
+      this.think(first, 2.4 + first.length * 0.042);
     }
   }
 
@@ -757,8 +815,7 @@ export class Director {
     const d = this.day;
     if (d <= 1) return this.done.has('clock') ? 1 : 0;
     if (d === 2) return this.done.has('watch') ? 3 : 2;
-    if (d === 3) return this.done.has('watch') ? 4 : 3;
-    return Math.min(26, 4 + (d - 3) * 2);
+    return Math.min(26, 3 + (d - 3) * 2);
   }
 
   private buildStations(): void {
@@ -868,6 +925,7 @@ export class Director {
 
     this.buildPapers();
     this.buildStoreWork();
+    this.under.setUp(this.done);
   }
 
   private poured = false;
@@ -1101,6 +1159,12 @@ export class Director {
   }
 
   private buildStoreWork(): void {
+    if (this.day === 3) {
+      this.props.oilCan.position.set(1.52, TOP + 0.004, 0.36);
+      this.props.oilCan.rotation.set(0, 0.5, 0);
+      this.props.oilCan.visible = true;
+      return; // what there is to do in the store on this day is in under.ts
+    }
     if (!this.has('store') || this.done.has('store')) {
       // He has it in his hand, or it is standing by the tank
       if (this.has('store') && this.has('oil') && !this.done.has('oil')) {
@@ -1136,7 +1200,7 @@ export class Director {
       crate.position.copy(place);
       crate.rotation.set(0, 0.5, 0);
       crate.visible = true;
-      const down = S(-0.75, 0.01, -1.35);
+      const down = S(-5.0, 0.01, -0.86);
       pick('crate', place.clone().add(V(0, 0.25, 0)), V(0.8, 0.9, 0.8), 'Pick up the crate', () => {
         this.carrying = 'crate';
         this.st.setCarried(crate);
@@ -1145,8 +1209,8 @@ export class Director {
       });
       this.station({
         id: 'crate_down',
-        pos: S(-0.9, 0.5, -1.2),
-        size: V(1.9, 1.6, 1.4),
+        pos: S(-5.0, 0.5, -0.86),
+        size: V(1.3, 1.6, 1.2),
         prompt: () => (this.carrying === 'crate' ? 'Set it down' : null),
         press: () => {
           this.st.setCarried(null);
@@ -1155,7 +1219,8 @@ export class Director {
           crate.position.copy(down);
           crate.rotation.set(0, 0.15, 0);
           this.sfx('set_down', this.W(crate.position), -4);
-          this.finish('store');
+          if (this.day === 4) this.scenes.run(this.under.crateDown(), 'crate');
+          else this.finish('store');
         },
       });
     } else if (this.day === 2 || this.day === 5) {
@@ -1167,7 +1232,6 @@ export class Director {
         this.carrying = 'oil';
         this.st.setCarried(can);
         this.finish('store');
-        if (this.day === 5) this.scenes.run(this.faceInTheStore(), 'other');
       });
     }
   }
@@ -1297,7 +1361,7 @@ export class Director {
     st.capture = { press: () => (out = true) };
     let subject: THREE.Vector3 | null = null;
     const figure = wanted && this.day === 8;
-    if (wanted && this.day === 3) {
+    if (wanted && this.day === 5) {
       const p = polar(a + 17, 108, 0);
       ship.position.copy(p);
       ship.position.y = -10.5 + 2.6;
@@ -1870,7 +1934,7 @@ export class Director {
     if (d === 1) this.scenes.run(this.dayOne(), 'beat');
     if (d === 2 && !done.includes('oil')) this.scenes.run(this.twoStrokes(), 'beat');
     if (d === 2 && lit && !done.includes('watch')) this.scenes.run(this.lightOnTheLanding(), 'beat');
-    if (d === 3 && lit && !done.includes('watch')) this.scenes.run(this.worksStop(), 'beat');
+    if (d === 5 && lit && !done.includes('watch')) this.scenes.run(this.worksStop(), 'beat');
     if ((d === 4 || d === 7) && !done.includes('martin')) this.realVisit(d);
     if (d === 9 && !done.includes('martin')) this.scenes.run(this.falseVisitNine(), 'beat');
     if (d === 9 && done.includes('martin') && !done.includes('store')) this.scenes.run(this.nothingWasBrought(), 'beat');
@@ -1901,7 +1965,7 @@ export class Director {
     if (this.day === 13 && t === 'light') this.scenes.run(this.followedDown(), 'beat');
     if (this.day === LAST_DAY && t === 'log') this.scenes.run(this.relief(), 'main');
     if (this.day === 2 && t === 'light') this.scenes.run(this.lightOnTheLanding(), 'beat');
-    if (this.day === 3 && t === 'light') this.scenes.run(this.worksStop(), 'beat');
+    if (this.day === 5 && t === 'light') this.scenes.run(this.worksStop(), 'beat');
   }
 
   /** In the middle of his view, whatever may stand between: for things too large or too far to be hidden by a rail. */
@@ -2435,7 +2499,6 @@ export class Director {
     this.think('She is past.', 2.8);
     lh.setClockworkSpinning(true);
     lh.setWound(0.96);
-    this.props.setTally(this.stroke, 4);
     yield 2.2;
     this.props.shipLamps.visible = false;
     this.finish('watch');
@@ -2665,67 +2728,6 @@ export class Director {
     this.finish('martin');
   }
 
-  /** Day five. The first time it is seen: a breath of light, a face, and then only the feet. */
-  private *faceInTheStore(): Scene {
-    const st = this.st;
-    const lh = st.lighthouse;
-    const spot = this.W(S(-1.9, 0.0, 0.05));
-    yield 0.9;
-    st.weather.hush = 1;
-    st.dread = 0.45;
-    yield* this.flameTo(0.16, 1.2);
-    lh.setSconces(0);
-    this.other.place(spot, this.eye());
-    this.other.mat.color.setHex(0xffffff);
-    this.other.headSpeed = 30;
-    // It waits in the archway, on the only way out, until he turns round with a light in his hand.
-    yield () => {
-      this.other.faceTo(this.eye());
-      this.other.lookToward(this.eye());
-      return st.player.lanternOn() && this.seesFigure(this.other, 24, 9);
-    };
-    this.unguided = true;
-    yield 0.35;
-    const t0 = st.elapsed;
-    // The flame gutters, and there may be something there. It flares once, and there is. Then it goes out.
-    while (st.elapsed - t0 < 1.25) {
-      const t = st.elapsed - t0;
-      const flare = THREE.MathUtils.smoothstep(t, 0.72, 0.82) * (1 - THREE.MathUtils.smoothstep(t, 1.1, 1.25));
-      const f = 0.1 + 0.24 * Math.abs(Math.sin(st.elapsed * 23)) + 1.1 * flare;
-      st.player.flame = f;
-      this.other.mat.emissiveIntensity = 0.08 + 0.4 * f;
-      this.other.lookToward(this.eye());
-      yield 0;
-    }
-    st.player.flame = 0;
-    this.other.hide();
-    this.other.mat.emissiveIntensity = 0;
-    st.dread = 1;
-    // Away through the store, up the stone stair, across the floor above.
-    const path = [S(-1.2, 0, 0.6), S(0.6, 0, 1.6), S(1.6, 0, 2.6), V(4.3, CELLAR, -4.4), V(4.3, FLOOR, -0.6), V(2.6, FLOOR, 0), V(0.2, FLOOR, 0.3), V(0, FLOOR, 2.6)];
-    lh.store.door.setOpen(true, true);
-    let n = 0;
-    for (let i = 0; i < path.length - 1; i++) {
-      const len = path[i].distanceTo(path[i + 1]);
-      for (let s = 0; s < len; s += 0.95) {
-        this.sfx(`step_bare${1 + (n++ % 3)}`, this.W(path[i].clone().lerp(path[i + 1], s / len)), 7, 50, 4);
-        yield 0.17;
-      }
-    }
-    this.sfx('door_close', lh.entranceDoor.worldCentre(), 6, 60, 6);
-    this.props.addPrints([V(4.3, FLOOR, -0.3), V(2.6, FLOOR, 0), V(0.4, FLOOR, 0.3), V(0, FLOOR, 2.7)], 0.95);
-    lh.stairDoor.setOpen(true, false);
-    yield 0.9;
-    yield* this.flameTo(1, 2.4);
-    lh.setSconces(1);
-    this.unguided = false;
-    st.dread = 0.35;
-    yield 4;
-    st.weather.hush = 0;
-    yield 20;
-    st.dread = 0.05;
-  }
-
   /** Day thirteen. Every step he takes down is taken again, a moment later, behind him. */
   private *followedDown(): Scene {
     const st = this.st;
@@ -2950,6 +2952,8 @@ export class Director {
     this.other.update(dt);
     this.props.update(dt, this.st.elapsed);
     this.hands.update(dt);
+    this.under.update(dt);
+    this.murmur();
     this.tickTock(dt);
     this.feelForTheLantern(dt);
     this.warmRoom();
@@ -2965,6 +2969,7 @@ export class Director {
   }
 
   public dispose(): void {
+    this.under.dispose();
     this.scenes.clear();
     this.hushVoices();
     this.clearStations();

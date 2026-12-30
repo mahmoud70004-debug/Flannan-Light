@@ -3,7 +3,7 @@ import { RoomKit } from './roomKit';
 import { texHash } from './tex';
 import type { CollisionWorld } from './physics';
 import type { DoorController } from './interactables';
-import { CELLAR_ANNEX_BOUNDS } from './lighthouseLayout';
+import { CELLAR_ANNEX_BOUNDS, HIDDEN_DOOR } from './lighthouseLayout';
 
 /** A full sack lying on its side: slumped flat underneath, sewn shut at the ends, with two ears to lift it by. */
 function sackGeometry(seed: number): THREE.BufferGeometry {
@@ -258,7 +258,12 @@ export class StoreRoom extends RoomKit {
     this.solid(new THREE.Vector3(annexW + t * 2, t, annexD + t * 2), new THREE.Vector3(annexCenterX, H + t / 2 + 0.002, annexCenterZ), this._stoneIn);
 
     // Three enclosing stone walls (west, north, south); east wall is shared StoreRoom west wall with archway
-    this.solid(new THREE.Vector3(t, H, annexD + t * 2), new THREE.Vector3(xL - t / 2, H / 2, annexCenterZ), this._stoneIn);
+    // The west one has a hole in it that is on no plan (see tunnel.ts)
+    const west = (z0: number, z1: number, y0: number, y1: number) =>
+      this.solid(new THREE.Vector3(t, y1 - y0, z1 - z0), new THREE.Vector3(xL - t / 2, (y0 + y1) / 2, (z0 + z1) / 2), this._stoneIn);
+    west(zN - t, HIDDEN_DOOR.z - HIDDEN_DOOR.half, 0, H);
+    west(HIDDEN_DOOR.z + HIDDEN_DOOR.half, zS + t, 0, H);
+    west(HIDDEN_DOOR.z - HIDDEN_DOOR.half, HIDDEN_DOOR.z + HIDDEN_DOOR.half, HIDDEN_DOOR.height, H);
     this.solid(new THREE.Vector3(annexW + t * 2, H, t), new THREE.Vector3(annexCenterX, H / 2, zN - t / 2), this._stoneIn);
     this.solid(new THREE.Vector3(annexW + t * 2, H, t), new THREE.Vector3(annexCenterX, H / 2, zS + t / 2), this._stoneIn);
 

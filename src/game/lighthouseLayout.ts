@@ -18,6 +18,9 @@ export const CELLAR_ANNEX_BOUNDS = {
   annexCenterZ: 0.0,
 } as const;
 
+/** The door that was walled up, in the west wall of the annex; z is in store room space. */
+export const HIDDEN_DOOR = { z: 0.17, half: 0.72, height: 2.5 } as const;
+
 export function buildSpiralRailSegments(
   stairR: number,
   rIn: number,

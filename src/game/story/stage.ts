@@ -9,6 +9,19 @@ import type { CollisionWorld } from '../physics';
 import type { PlayerController } from '../player';
 import type { TaskId } from './script';
 
+/** What he knows of the place under the store. */
+export interface BelowProgress {
+  /** Casks moved, 0..3; the wall down; the thing met; and what he said to it. */
+  casks: number;
+  found: boolean;
+  met: boolean;
+  said: Array<0 | 1>;
+  /** He has seen the door standing open after he bolted it. */
+  sawOpen: boolean;
+  /** Odd corners he has already had a thought about. */
+  seen: string[];
+}
+
 export interface SavedProgress {
   day: number;
   /** Tasks already finished today, so leaving mid-day costs nothing. */
@@ -22,6 +35,7 @@ export interface SavedProgress {
   choices: Record<number, 0 | 1>;
   /** The stroke the player drew on the slate, on the first evening. */
   stroke: number[] | null;
+  below?: BelowProgress;
 }
 
 /** The movement a job asks of the hand; the screen shows it once. */
@@ -65,6 +79,16 @@ export interface PageView {
   hint: string;
 }
 
+/** Something says something. There is nothing to hear. */
+export interface TalkView {
+  text: string;
+  shown: number;
+  /** Said to his back, while he is still walking. */
+  aside?: boolean;
+  /** His two answers, once it has finished. */
+  replies: [string, string] | null;
+}
+
 export interface SignalView {
   incoming: string;
   outgoing: string;
@@ -103,6 +127,9 @@ export interface Stage {
   card: CardView | null;
   page: PageView | null;
   signal: SignalView | null;
+  talk: TalkView | null;
+  /** 0 the island's blue, 1 the olive of what is under it. */
+  olive: number;
   /** While set, the use button belongs to the scene. */
   capture: { press: () => void; release?: () => void } | null;
   /** The finished screen: tapping returns to the title. */
@@ -116,6 +143,8 @@ export interface Stage {
   putLanternAway(): void;
   teleport(pos: THREE.Vector3, yaw: number, pitch?: number): void;
   setCarried(obj: THREE.Object3D | null): void;
+  /** Has him take up the lantern, as he would of himself. */
+  takeLantern(): void;
   save(p: SavedProgress): void;
   exitToTitle(): void;
 }

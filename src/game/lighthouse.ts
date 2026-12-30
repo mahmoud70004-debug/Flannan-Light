@@ -6,6 +6,7 @@ import type { DoorController } from './interactables';
 import * as BufferGeometryUtils from 'three/addons/utils/BufferGeometryUtils.js';
 import { AudioEngine } from './audio';
 import { buildSpiralRailSegments, isPointInUndergroundVault } from './lighthouseLayout';
+import { Below } from './tunnel';
 import { drawBack, installLightWalls, placeLightWalls, setDoorsOpen } from './lightWalls';
 import type { Footprint } from './terrainCut';
 import { StoreRoom } from './storeRoom';
@@ -76,6 +77,7 @@ export class Lighthouse extends RoomKit {
   public stairDoor!: DoorController;
   public bedroomDoor!: DoorController;
   public store!: StoreRoom;
+  public below!: Below;
 
   public tableLanternLit = false;
   private tableLanternLight!: THREE.PointLight;
@@ -1592,7 +1594,7 @@ export class Lighthouse extends RoomKit {
   /** Everything here that swings, turns or is dragged about. */
   public loose(): THREE.Object3D[] {
     const doors: Array<THREE.Object3D | undefined> = [this.entranceDoor, this.stairDoor, this.bedroomDoor, this.store.door].map((d) => d.group);
-    return [...doors, this.chair, this.optic, this.clockworkWheel, this.gateLanternGroup, this.barometerNeedle].filter((o): o is THREE.Object3D => !!o);
+    return [...doors, ...this.below.loose(), this.chair, this.optic, this.clockworkWheel, this.gateLanternGroup, this.barometerNeedle].filter((o): o is THREE.Object3D => !!o);
   }
 
   public turnLens(rad: number): void {
@@ -1929,6 +1931,7 @@ export class Lighthouse extends RoomKit {
     );
     this.group.updateMatrixWorld(true);
     this.store = new StoreRoom(this.collision, pos, this.group, true);
+    this.below = new Below(this.collision, this.group);
   }
 
   /** Keeps a carried light on the same side of the walls as the eye that carries it. */
@@ -1942,7 +1945,7 @@ export class Lighthouse extends RoomKit {
 
   public isUnderground(worldPos: THREE.Vector3): boolean {
     const p = this.group.worldToLocal(worldPos.clone());
-    return isPointInUndergroundVault(p.x, p.y, p.z, Lighthouse.STORE_FLOOR_Y);
+    return isPointInUndergroundVault(p.x, p.y, p.z, Lighthouse.STORE_FLOOR_Y) || Below.contains(p);
   }
 
   public isIndoors(worldPos: THREE.Vector3): boolean {
@@ -1979,6 +1982,14 @@ export class Lighthouse extends RoomKit {
     this.refreshSconces();
   }
 
+  private buried = false;
+  /** The beam's light casts no shadow, so while he is under the ground it has to be told not to reach him. */
+  public setBuried(on: boolean): void {
+    if (on === this.buried) return;
+    this.buried = on;
+    this.refreshLamp();
+  }
+
   // Lights stay visible and only change intensity, so shaders never recompile mid-game.
   private refreshLamp(): void {
     const v = this.lampLevel;
@@ -1986,7 +1997,7 @@ export class Lighthouse extends RoomKit {
     const k = (0.25 + 0.75 * this.beamStrength) * v * v;
     this.beamVisuals.visible = on;
     this.beamMat.uniforms.uK.value = 0.95 * k;
-    this.spotLight.intensity = 6.5 * k;
+    this.spotLight.intensity = this.buried ? 0 : 6.5 * k;
     this.opticLight.intensity = 2.3 * v;
     this.flameCore.visible = on;
     this.flameCore.scale.set(0.35 + 0.65 * v, 0.2 + 0.8 * v, 0.35 + 0.65 * v);
@@ -2087,6 +2098,7 @@ export class Lighthouse extends RoomKit {
       this.stairDoor.update(delta),
       this.bedroomDoor.update(delta),
       this.store.update(delta),
+      this.below.update(delta),
     ];
     if (moved.includes(true)) {
       this.markWindowShadowsDirty(2);

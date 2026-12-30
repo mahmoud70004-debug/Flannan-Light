@@ -15,6 +15,8 @@ import { Tex } from './tex';
 import { Island, SEA_Y } from './island';
 import { removeLightWalls } from './lightWalls';
 import { Lighthouse } from './lighthouse';
+import { Below, warmBelow } from './tunnel';
+import { loadSitter } from './story/sitter';
 import { MeshBuilder } from './meshBuilder';
 import { paletteName } from './palettes';
 import { CollisionWorld, type InteractableTarget } from './physics';
@@ -26,7 +28,7 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { loadFigures } from './story/figures';
 import { Director } from './story/director';
 import { LAST_DAY } from './story/script';
-import type { CardView, ChoiceView, PageView, SavedProgress, SignalView, Stage, WorkView } from './story/stage';
+import type { CardView, ChoiceView, PageView, SavedProgress, SignalView, Stage, TalkView, WorkView } from './story/stage';
 import { InclineTramway } from './tramway';
 import { WindController } from './windPhysics';
 
@@ -98,6 +100,7 @@ export interface HudSnapshot {
   card: CardView | null;
   page: PageView | null;
   signal: SignalView | null;
+  talk: TalkView | null;
   scope: boolean;
   letterbox: boolean;
   skippable: boolean;
@@ -169,6 +172,9 @@ export class FlannanGameEngine implements Stage {
   public card: CardView | null = null;
   public page: PageView | null = null;
   public signal: SignalView | null = null;
+  public talk: TalkView | null = null;
+  public olive = 0;
+  private deep = false;
   public capture: Stage['capture'] = null;
   public skippable: (() => void) | null = null;
 
@@ -302,10 +308,14 @@ export class FlannanGameEngine implements Stage {
   }
 
   private canUseLantern(): boolean {
-    return this.controls === 'free' && this.lantern === 'free' && !this.player.eye && !this.page && !this.signal;
+    return this.controls === 'free' && this.lantern === 'free' && !this.player.eye && !this.page && !this.signal && !this.talk;
   }
 
   /** The player's own switch. Nothing else ever lights the hand lantern. */
+  public takeLantern(): void {
+    this.lanternWanted = true;
+  }
+
   public toggleLantern(): void {
     if (this.paused || !this.canUseLantern()) return;
     this.lanternWanted = !this.lanternWanted;
@@ -402,6 +412,7 @@ export class FlannanGameEngine implements Stage {
     const people = Promise.all([
       loadFigures(url).catch(missing),
       new GLTFLoader().loadAsync(url('assets/models/hand.glb')).catch(missing),
+      loadSitter(url).catch(missing),
     ]);
     await this.island.load();
     if (this.disposed) return;
@@ -459,6 +470,8 @@ export class FlannanGameEngine implements Stage {
     };
     void this.weather.start();
     const [, hand] = await people;
+    await this.lighthouse.below.load(url).catch(missing);
+    warmBelow();
     if (this.disposed) return;
     this.director = new Director(this);
     if (hand) {
@@ -498,7 +511,10 @@ export class FlannanGameEngine implements Stage {
     for (const o of [...this.lighthouse.loose(), this.stormDebris.craneHookGroup, ...this.director.loose()]) Tex.anchor(o);
 
     // Every light, figure and paper is in the scene by now: compile once, behind the black.
+    // It has to be for the target the scene is drawn into: a shader made for the screen is a different shader.
+    this.post.aim(this.renderer);
     this.renderer.compile(this.scene, this.player.camera);
+    this.renderer.setRenderTarget(null);
     // Textures too, or the first sight of a figure would cost a stumble at exactly the wrong moment.
     this.scene.traverse((o) => {
       const mat = (o as THREE.Mesh).material as THREE.MeshStandardMaterial | undefined;
@@ -547,7 +563,7 @@ export class FlannanGameEngine implements Stage {
     (this.scene.fog as THREE.FogExp2).color.copy(srgb(p.fog));
     this.hemi.color.copy(p.sky_horizon);
     this.hemi.groundColor.copy(p.ambient).multiplyScalar(0.45);
-    this.ambient.color.copy(p.ambient);
+    if (!this.deep) this.ambient.color.copy(p.ambient);
 
     const lh = this.island.lighthousePosition();
     this.sun.position.copy(lh).addScaledVector(p.light_dir, 65);
@@ -611,6 +627,16 @@ export class FlannanGameEngine implements Stage {
           L(Lighthouse.SHED_STAIR_X, Lighthouse.STORE_FLOOR_Y + 0.1, Lighthouse.STORE_FRONT_Z - 0.9),
           L(Lighthouse.SHED_STAIR_X - 1.0, Lighthouse.STORE_FLOOR_Y + 1.0, Lighthouse.STORE_FRONT_Z - 4.5),
         );
+        break;
+      case 'arch':
+        this.lighthouse.below.setCleared(true);
+        put(L(-2.6, Lighthouse.STORE_FLOOR_Y + 0.1, -8.0), L(-6, Lighthouse.STORE_FLOOR_Y + 0.9, -7.83));
+        break;
+      case 'tunnel':
+        put(L(-20.3, -10.2, -8.5), L(-28.2, -9.2, -10.6));
+        break;
+      case 'sitter':
+        put(L(-33.2, -10.4, -14.6), L(-33.4, -9.0, -20));
         break;
       case 'shed':
         put(L(2.2, 0.1, 0), L(Lighthouse.SHED_STAIR_X, -1.5, -3.5));
@@ -767,6 +793,7 @@ export class FlannanGameEngine implements Stage {
     this.updateAir(delta);
 
     const underground = this.lighthouse.isUnderground(this.player.position);
+    this.lighthouse.setBuried(underground);
     this.undergroundBlend = THREE.MathUtils.damp(this.undergroundBlend, underground ? 1 : 0, 5.5, delta);
 
     const waveCrash = this.island.getWaveCrashIntensity(this.elapsed);
@@ -785,6 +812,18 @@ export class FlannanGameEngine implements Stage {
     this.post.uniforms.rain.value = indoors || this.scope ? 0 : this.rainDay;
     this.post.uniforms.dread.value = THREE.MathUtils.damp(this.post.uniforms.dread.value, this.dread, 1.6, delta);
     this.post.uniforms.eyelids.value = this.eyelids;
+    this.post.uniforms.olive.value = THREE.MathUtils.damp(this.post.uniforms.olive.value, this.olive, this.olive > 0.5 ? 9 : 3.2, delta);
+    // Past the last arch there is no day and no night, and nothing up there is drawn for the shadows' sake
+    this.lighthouse.group.worldToLocal(_local.copy(this.player.position));
+    const deep = underground && Below.beyond(_local);
+    // The passages lie at the height of the sea, which knows nothing of rock: it and the island over it are put away
+    this.island.group.visible = !(underground && Below.contains(_local) && Below.depth(_local) > 0.1);
+    if (deep !== this.deep) {
+      this.deep = deep;
+      this.renderer.shadowMap.autoUpdate = !deep;
+      if (deep) this.ambient.color.setRGB(1, 1, 1);
+      else this.ambient.color.copy(this.air.ambient);
+    }
     this.weather.dread = this.dread;
 
     const windState = this.wind.update(delta);
@@ -810,6 +849,10 @@ export class FlannanGameEngine implements Stage {
     const eyes = 1 + this.indoorBlend * (0.45 + 1.5 * (1 - p.darkness));
     this.hemi.intensity = THREE.MathUtils.lerp(p.hemi * eyes, 0.03, this.undergroundBlend);
     this.ambient.intensity = THREE.MathUtils.lerp(p.ambient_energy * eyes, 0.016, this.undergroundBlend);
+    if (this.deep) {
+      this.hemi.intensity = 0;
+      this.ambient.intensity = 0.1;
+    }
     // The haze lies on the water: from the top of the tower he looks out over most of it
     const height = THREE.MathUtils.smoothstep(this.player.head.position.y, this.island.topHeight() + 6, this.island.topHeight() + 17);
     const outside = p.fog_density * this.fogDay * this.fogScale * (1 - 0.62 * height);
@@ -846,7 +889,7 @@ export class FlannanGameEngine implements Stage {
       this.wedged = 0;
       this.wedgedAt.copy(this.player.position);
     } else if (this.moveInput.length() > 0.5) this.wedged += delta;
-    if (this.wedged > 2.6 || (this.player.position.y < SEA_Y + 0.15 && this.controls === 'free')) {
+    if (this.wedged > 2.6 || (this.player.position.y < SEA_Y + 0.15 && !underground && this.controls === 'free')) {
       this.wedged = 0;
       this.player.position.copy(this.safeSpot);
       this.player.velocity.set(0, 0, 0);
@@ -865,6 +908,11 @@ export class FlannanGameEngine implements Stage {
 
   private footstep(): void {
     const l = this.lighthouse.group.worldToLocal(_local.copy(this.player.position));
+    if (Below.contains(l)) {
+      const deep = Below.beyond(l);
+      void AudioEngine.playAt(`step_${deep ? 'dirt' : 'stone'}${1 + Math.floor(Math.random() * 3)}`, this.player.position, deep ? -5 : -10, 8, 2.5, deep ? 'below' : 'world');
+      return;
+    }
     const r = Math.hypot(l.x, l.z);
     let kind: 'stone' | 'wood' | 'gravel' = 'gravel';
     if (l.y > Lighthouse.TOP_Y - 0.6 || (r < Lighthouse.R_IN + 0.3 && l.y > -0.5)) kind = 'stone';
@@ -934,6 +982,7 @@ export class FlannanGameEngine implements Stage {
       card: this.card,
       page: this.page,
       signal: this.signal,
+      talk: this.talk && { ...this.talk },
       scope: this.scope,
       letterbox: this.letterbox,
       skippable: this.skippable !== null,

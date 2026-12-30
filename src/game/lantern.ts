@@ -68,10 +68,12 @@ export class StormLantern {
   }
 
   /** flame: 1 burning clear, 0 out. */
-  public burn(flame: number, t: number): void {
+  public burn(flame: number, t: number, leanX = 0, leanZ = 0): void {
     this.wick.visible = flame > 0.01;
     const k = 0.25 + 0.75 * flame;
     this.wick.scale.set(k, k * (1 + 0.09 * Math.sin(t * 13) + 0.05 * Math.sin(t * 21.7)), k);
+    this.wick.rotation.set(leanZ * (1 + 0.12 * Math.sin(t * 5.3)), 0, -leanX * (1 + 0.12 * Math.sin(t * 5.3)));
+    if (leanX || leanZ) this.wick.scale.y *= 1.25;
     this.glass.color.setRGB(0.05 + 0.5 * flame, 0.06 + 0.2 * flame, 0.075 + 0.02 * flame);
   }
 }

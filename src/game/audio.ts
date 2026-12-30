@@ -1,6 +1,9 @@
 import * as THREE from 'three';
 
-const LOOPS = new Set(['sea', 'wind', 'rain', 'crackle', 'gull_loop', 'dread', 'room', 'oars', 'cylinder_noise', 'pen', 'wiping', 'chalk', 'pouring']);
+const LOOPS = new Set(['sea', 'wind', 'rain', 'crackle', 'gull_loop', 'dread', 'room', 'oars', 'cylinder_noise', 'pen', 'wiping', 'chalk', 'pouring', 'breathing']);
+
+/** Everything on the island goes through `world`; what is left when that is cut off goes through `below`. */
+export type Bus = 'world' | 'below';
 
 export function dbToGain(db: number): number {
   if (db <= -79) return 0;
@@ -37,6 +40,9 @@ class SoundEngine {
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
   private filmLowPass: BiquadFilterNode | null = null;
+  private worldGain: GainNode | null = null;
+  private belowGain: GainNode | null = null;
+  private sunk = false;
   private buffers = new Map<string, AudioBuffer>();
   private loading = new Map<string, Promise<AudioBuffer | null>>();
   private crackleSrc: AudioBufferSourceNode | null = null;
@@ -84,13 +90,67 @@ class SoundEngine {
       this.filmLowPass.Q.value = 0.7;
 
       this.filmLowPass.connect(shaper);
-      shaper.connect(this.masterGain);
+      this.worldGain = this.ctx.createGain();
+      this.worldGain.gain.value = this.sunk ? 0 : 1;
+      shaper.connect(this.worldGain);
+      this.worldGain.connect(this.masterGain);
       this.masterGain.connect(this.ctx.destination);
+      this.buildBelow(this.ctx, this.masterGain);
     }
     if (this.ctx.state === 'suspended') {
       void this.ctx.resume();
     }
     void this.startCrackle();
+  }
+
+  /** Below there is no film over the sound, only the rock: what is heard is close, and a little of it comes back. */
+  private buildBelow(ctx: AudioContext, out: AudioNode): void {
+    this.belowGain = ctx.createGain();
+    this.belowGain.gain.value = 0;
+    const len = Math.floor(ctx.sampleRate * 1.5);
+    const ir = ctx.createBuffer(2, len, ctx.sampleRate);
+    for (let c = 0; c < 2; c++) {
+      const d = ir.getChannelData(c);
+      let low = 0;
+      for (let i = 0; i < len; i++) {
+        const t = i / ctx.sampleRate;
+        low += ((Math.random() * 2 - 1) - low) * (0.32 - 0.2 * Math.min(1, t));
+        d[i] = t < 0.012 ? 0 : low * Math.exp(-t / 0.33);
+      }
+    }
+    const cave = ctx.createConvolver();
+    cave.buffer = ir;
+    const back = ctx.createGain();
+    back.gain.value = 0.5;
+    this.belowGain.connect(out);
+    this.belowGain.connect(cave);
+    cave.connect(back);
+    back.connect(out);
+  }
+
+  /** Cuts the whole island off at a stroke, or gives it back over `seconds`. */
+  public sink(down: boolean, seconds = 0.03): void {
+    this.sunk = down;
+    if (!this.ctx || !this.worldGain || !this.belowGain) return;
+    const now = this.ctx.currentTime;
+    const w = this.worldGain.gain;
+    w.cancelScheduledValues(now);
+    w.setTargetAtTime(down ? 0 : 1, now, Math.max(0.008, seconds / 3));
+    const b = this.belowGain.gain;
+    b.cancelScheduledValues(now);
+    b.setTargetAtTime(0, now, 0.02);
+  }
+
+  /** How much of what is down there he can hear. */
+  public hearBelow(level: number, seconds: number): void {
+    if (!this.ctx || !this.belowGain) return;
+    const g = this.belowGain.gain;
+    g.cancelScheduledValues(this.ctx.currentTime);
+    g.setTargetAtTime(level, this.ctx.currentTime, Math.max(seconds, 0.01) / 3);
+  }
+
+  private bus(name: Bus): AudioNode | null {
+    return name === 'below' ? this.belowGain : this.filmLowPass;
   }
 
   public getContext(): AudioContext | null {
@@ -104,14 +164,14 @@ class SoundEngine {
   private async startCrackle(): Promise<void> {
     if (this.crackleSrc || !this.ctx || !this.masterGain) return;
     const buf = await this.load('crackle');
-    if (!buf || !this.ctx || !this.masterGain || this.crackleSrc) return;
+    if (!buf || !this.ctx || !this.worldGain || this.crackleSrc) return;
     const src = this.ctx.createBufferSource();
     src.buffer = buf;
     src.loop = true;
     const g = this.ctx.createGain();
     g.gain.value = dbToGain(-26);
     src.connect(g);
-    g.connect(this.masterGain);
+    g.connect(this.worldGain);
     src.start();
     this.crackleSrc = src;
   }
@@ -167,10 +227,11 @@ class SoundEngine {
     }
   }
 
-  public async play(name: string, volumeDb = 0, onEnded?: () => void): Promise<PlayingSound | null> {
+  public async play(name: string, volumeDb = 0, onEnded?: () => void, bus: Bus = 'world'): Promise<PlayingSound | null> {
     this.unlock();
     const buf = await this.load(name);
-    if (!buf || !this.ctx || !this.filmLowPass) {
+    const out = this.bus(bus);
+    if (!buf || !this.ctx || !out) {
       onEnded?.();
       return null;
     }
@@ -180,7 +241,7 @@ class SoundEngine {
     const g = this.ctx.createGain();
     g.gain.value = dbToGain(volumeDb);
     src.connect(g);
-    g.connect(this.filmLowPass);
+    g.connect(out);
     let stopped = false;
     src.onended = () => {
       this.activeLoops.delete(src);
@@ -200,10 +261,12 @@ class SoundEngine {
     volumeDb = 0,
     maxDist = 14.0,
     refDist = 2.5,
+    bus: Bus = 'world',
   ): Promise<PlayingSound | null> {
     this.unlock();
     const buf = await this.load(name);
-    if (!buf || !this.ctx || !this.filmLowPass) return null;
+    const out = this.bus(bus);
+    if (!buf || !this.ctx || !out) return null;
     const src = this.ctx.createBufferSource();
     src.buffer = buf;
     src.loop = LOOPS.has(name);
@@ -222,7 +285,7 @@ class SoundEngine {
 
     src.connect(g);
     g.connect(panner);
-    panner.connect(this.filmLowPass);
+    panner.connect(out);
     if (src.loop) {
       this.activeLoops.add(src);
       src.onended = () => this.activeLoops.delete(src);

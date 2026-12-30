@@ -39,6 +39,41 @@ body {
   font-variant-numeric: tabular-nums;
 }
 
+/* Under the island */
+@font-face {
+  font-family: "VT323";
+  src: url("./fonts/vt323.woff2") format("woff2");
+  font-display: swap;
+}
+
+.font-below {
+  font-family: "VT323", "IBM Plex Mono", ui-monospace, monospace;
+}
+
+.talk-frame,
+.talk-reply {
+  background:
+    repeating-linear-gradient(0deg, rgba(18, 22, 2, 0.1) 0 1px, transparent 1px 3px),
+    repeating-linear-gradient(90deg, rgba(210, 220, 90, 0.05) 0 1px, transparent 1px 4px),
+    #5b6511;
+  color: #12150a;
+  border: 3px solid #1b1f06;
+  border-radius: 5px;
+  box-shadow: inset 0 0 0 2px #6d781b, 0 0 0 1px #050602, 0 6px 26px rgba(0, 0, 0, 0.6);
+}
+
+.talk-reply { background-color: #2b3009; background-image: none; color: #c3cb56; box-shadow: inset 0 0 0 1px #4b5312, 0 0 0 1px #050602; }
+.talk-reply:hover, .talk-reply:active { background-color: #424a10; color: #e2e97c; }
+
+.talk-next {
+  width: 0;
+  height: 0;
+  border: 7px solid transparent;
+  border-top-color: #1b1f06;
+  border-bottom-width: 0;
+  animation: beckon 1.8s ease-in-out infinite;
+}
+
 canvas {
   display: block;
   width: 100%;

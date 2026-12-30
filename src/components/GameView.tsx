@@ -19,7 +19,7 @@ import {
   IconSoundOn,
 } from './Icons';
 import { SettingsModal } from './SettingsModal';
-import { ChoicePanel, DayCard, GestureHint, InkPage, JournalModal, SignalPanel } from './StoryOverlays';
+import { ChoicePanel, TalkBox, DayCard, GestureHint, InkPage, JournalModal, SignalPanel } from './StoryOverlays';
 
 interface GameViewProps {
   settings: GameSettings;
@@ -58,6 +58,7 @@ const EMPTY_HUD: HudSnapshot = {
   card: null,
   page: null,
   signal: null,
+  talk: null,
   scope: false,
   letterbox: false,
   skippable: false,
@@ -377,7 +378,8 @@ export const GameView: React.FC<GameViewProps> = ({
     !hud.letterbox &&
     !hud.work &&
     !hud.choice &&
-    touchWanted;
+    touchWanted &&
+    (!hud.talk || hud.talk.aside === true);
 
   const toLocalXY = (clientX: number, clientY: number) => {
     const rect = rootRef.current?.getBoundingClientRect();
@@ -421,7 +423,7 @@ export const GameView: React.FC<GameViewProps> = ({
     }
 
     // A page or the signal lamp takes the whole screen as its button.
-    if (hud.page || hud.signal || (hud.card && hud.canInteract)) {
+    if (hud.page || hud.signal || (hud.talk && hud.canInteract) || (hud.card && hud.canInteract)) {
       usePointerRef.current = e.pointerId;
       engineRef.current?.interactPressed();
       safeCapturePointer(e.currentTarget as HTMLDivElement, e.pointerId);
@@ -771,7 +773,8 @@ export const GameView: React.FC<GameViewProps> = ({
       )}
 
       {hud.card && <DayCard card={hud.card} />}
-      {hud.choice && !paused && (
+      {hud.talk && !paused && <TalkBox talk={hud.talk} keys={!touchWanted} onPick={(i) => engineRef.current?.pick(i)} />}
+      {hud.choice && !hud.talk && !paused && (
         <ChoicePanel
           choice={hud.choice}
           signal={hud.signal !== null}
@@ -798,7 +801,7 @@ export const GameView: React.FC<GameViewProps> = ({
               key={hud.subtitle.text}
               className={`thought-in inline-block px-3 leading-snug drop-shadow-[0_1px_5px_rgba(0,0,0,1)] ${
                 hud.subtitle.kind === 'thought'
-                  ? 'font-old-english italic text-[19px] sm:text-[22px] text-[#dfe7ec]'
+                  ? 'text-[17px] sm:text-[20px] font-medium text-[#eaf0f4]'
                   : 'text-[14px] sm:text-[15px] text-white/65'
               }`}
             >

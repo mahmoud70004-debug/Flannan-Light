@@ -64,6 +64,8 @@ export class PlayerController {
   private prevYaw = 0;
   /** 1 = burning clear, 0 = out. Scenes guttering the flame drive this. */
   public flame = 1;
+  /** Air drawn past him where there is no wind: which way, and how strongly. */
+  public readonly draught = new THREE.Vector3();
   /** When set, the camera leaves the body: the boat, the telescope, the last shots. */
   public eye: THREE.Vector3 | null = null;
   public baseFov = 72;
@@ -197,9 +199,15 @@ export class PlayerController {
         windForceZ = (wind.direction.x * sinY + wind.direction.z * cosY) * wind.speed * 0.05;
       }
 
+      const dx = this.draught.x * Math.cos(this.yaw) - this.draught.z * Math.sin(this.yaw);
+      const dz = this.draught.x * Math.sin(this.yaw) + this.draught.z * Math.cos(this.yaw);
+      const gust = 1 + 0.35 * Math.sin(this.lanternT * 1.7) + 0.2 * Math.sin(this.lanternT * 4.1);
+      windForceX -= dz * gust * 34;
+      windForceZ += dx * gust * 34;
+
       this.lanternPendulum.update(delta, windForceX, windForceZ, impulseX, impulseZ);
       this.lantern.group.quaternion.copy(this.lanternPendulum.getQuat());
-      this.lantern.burn(this.flame, this.lanternT);
+      this.lantern.burn(this.flame, this.lanternT, dx * gust * 0.95, dz * gust * 0.95);
     }
     this.prevYaw = this.yaw;
 
