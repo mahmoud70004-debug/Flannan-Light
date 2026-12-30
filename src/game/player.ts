@@ -93,6 +93,8 @@ export class PlayerController {
     this.camera.add(this.lanternLightAnchor);
     this.lantern.group.scale.setScalar(0.92);
     this.lanternGroup.add(this.lantern.group);
+    // The sun would draw a lantern going about by itself
+    this.lantern.group.traverse((o) => (o.castShadow = false));
 
     // Keep PointLight permanently visible and toggle intensity only to prevent GLSL shader recompiles
     this.lanternLight = new THREE.PointLight(0xffa448, 0, 8.5, 1.35);

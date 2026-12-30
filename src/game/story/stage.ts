@@ -128,8 +128,8 @@ export interface Stage {
   page: PageView | null;
   signal: SignalView | null;
   talk: TalkView | null;
-  /** 0 the island's blue, 1 the olive of what is under it. */
-  olive: number;
+  /** 0 the island, where a flame is warm; 1 what is under it, where it is not. */
+  depths: number;
   /** While set, the use button belongs to the scene. */
   capture: { press: () => void; release?: () => void } | null;
   /** The finished screen: tapping returns to the title. */

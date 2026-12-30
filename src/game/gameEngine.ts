@@ -8,6 +8,8 @@ import {
   type TimePresetName,
 } from './atmosphere';
 import { AudioEngine, WeatherSoundController } from './audio';
+import { caveLight } from './caveMaterial';
+import { SunShadow } from './sunShadow';
 import { StFlannanChapel } from './chapel';
 import { GullSpawner } from './gulls';
 import type { SubtitleCue } from './interactables';
@@ -140,6 +142,7 @@ export class FlannanGameEngine implements Stage {
   public chapel!: StFlannanChapel;
 
   private sun = new THREE.DirectionalLight(0xffffff, 2.8);
+  private sunShadow = new SunShadow(this.sun, this.scene);
   private hemi = new THREE.HemisphereLight(0xd8dce0, 0x36383c, 1.25);
   private ambient = new THREE.AmbientLight(0xd8dce0, 0.55);
   private moodName: TimePresetName = 'day';
@@ -173,7 +176,7 @@ export class FlannanGameEngine implements Stage {
   public page: PageView | null = null;
   public signal: SignalView | null = null;
   public talk: TalkView | null = null;
-  public olive = 0;
+  public depths = 0;
   private deep = false;
   public capture: Stage['capture'] = null;
   public skippable: (() => void) | null = null;
@@ -521,10 +524,38 @@ export class FlannanGameEngine implements Stage {
       if (!mat || Array.isArray(mat)) return;
       for (const t of [mat.map, mat.normalMap, mat.roughnessMap]) if (t?.image) this.renderer.initTexture(t);
     });
+    for (const u of [caveLight.tStrata, caveLight.tSoil, caveLight.tHide]) this.renderer.initTexture(u.value);
+    this.rehearse();
     this.ready = true;
     this.emitHud(null);
     this.lastTime = performance.now();
     this.tick();
+  }
+
+  /**
+   * Draws everything there is, once, behind the black. A phone puts off sending a shape to its painter, and finishing
+   * a shader, until the first time it is seen; and that is a stumble at every new door and every new scene.
+   */
+  private rehearse(): void {
+    const hidden: THREE.Object3D[] = [];
+    const culled: THREE.Object3D[] = [];
+    this.scene.traverse((o) => {
+      if (!o.visible && !(o as THREE.Light).isLight) {
+        let lamp = false;
+        o.traverse((c) => (lamp ||= Boolean((c as THREE.Light).isLight)));
+        if (!lamp) hidden.push(o); // one light more or less, and it would all be other shaders
+      }
+      if (o.frustumCulled) culled.push(o);
+    });
+    for (const o of hidden) o.visible = true;
+    for (const o of culled) o.frustumCulled = false;
+    this.sunShadow.redraw();
+    this.post.render(this.renderer, this.scene, this.player.camera, 0);
+    for (const o of hidden) o.visible = false;
+    for (const o of culled) o.frustumCulled = true;
+    const gl = this.renderer.getContext();
+    gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4)); // and waits until it is done
+    this.sunShadow.redraw();
   }
 
   /** The flattest walkable ground near where the chapel belongs, so it stands on the island. */
@@ -663,6 +694,7 @@ export class FlannanGameEngine implements Stage {
     this.renderHeightLabel = s.render_height;
     this.renderer.shadowMap.enabled = !this.isSoftwareGl && s.shadows >= 1;
     this.sun.castShadow = !this.isSoftwareGl && s.shadows >= 1;
+    this.sunShadow.redraw();
     if (this.lighthouse) this.lighthouse.applyShadows(s.shadows);
     this.post.applySettings(s, this.air.vignette, this.indoors ? 0 : this.rainDay);
     this.handleResize();
@@ -812,7 +844,7 @@ export class FlannanGameEngine implements Stage {
     this.post.uniforms.rain.value = indoors || this.scope ? 0 : this.rainDay;
     this.post.uniforms.dread.value = THREE.MathUtils.damp(this.post.uniforms.dread.value, this.dread, 1.6, delta);
     this.post.uniforms.eyelids.value = this.eyelids;
-    this.post.uniforms.olive.value = THREE.MathUtils.damp(this.post.uniforms.olive.value, this.olive, this.olive > 0.5 ? 9 : 3.2, delta);
+    this.post.uniforms.depths.value = THREE.MathUtils.damp(this.post.uniforms.depths.value, this.depths, 2.6, delta);
     // Past the last arch there is no day and no night, and nothing up there is drawn for the shadows' sake
     this.lighthouse.group.worldToLocal(_local.copy(this.player.position));
     const deep = underground && Below.beyond(_local);
@@ -833,6 +865,7 @@ export class FlannanGameEngine implements Stage {
       this.player.head.updateMatrixWorld(true);
       this.lighthouse.keepLightInside(this.player.head.position, this.player.lanternLight);
     }
+    if (underground) this.lighthouse.below.light(this.player.lanternLight);
     this.lighthouse.setViewer(this.player.head.position);
     this.lighthouse.update(delta, windState);
     this.stormDebris.update(delta, windState);
@@ -895,6 +928,7 @@ export class FlannanGameEngine implements Stage {
       this.player.velocity.set(0, 0, 0);
     }
 
+    if (!deep) this.sunShadow.update(this.player.head.position);
     this.post.render(this.renderer, this.scene, this.player.camera, this.elapsed);
     this.emitHud(currentTarget);
     this.emitMarks();
@@ -906,11 +940,17 @@ export class FlannanGameEngine implements Stage {
     }
   };
 
+  private lastWeed = 0;
   private footstep(): void {
     const l = this.lighthouse.group.worldToLocal(_local.copy(this.player.position));
     if (Below.contains(l)) {
-      const deep = Below.beyond(l);
-      void AudioEngine.playAt(`step_${deep ? 'dirt' : 'stone'}${1 + Math.floor(Math.random() * 3)}`, this.player.position, deep ? -5 : -10, 8, 2.5, deep ? 'below' : 'world');
+      // The weed has come some way up the stair
+      const weed = Below.beyond(l) ? 1 : THREE.MathUtils.smoothstep(Below.depth(l), 0.45, 1);
+      let n = 1 + Math.floor(Math.random() * 4);
+      if (n >= this.lastWeed) n += 1; // never the same one twice running
+      this.lastWeed = n;
+      if (weed > 0.02) void AudioEngine.playAt(`step_weed${n}`, this.player.position, -5 + 20 * Math.log10(weed) + Math.random() * 2, 8, 2.5, 'near');
+      if (weed < 1) void AudioEngine.playAt(`step_stone${1 + Math.floor(Math.random() * 3)}`, this.player.position, -10 - 6 * weed, 8);
       return;
     }
     const r = Math.hypot(l.x, l.z);

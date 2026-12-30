@@ -92,7 +92,7 @@ def openness(dist, p, n, reach, steps=5):
 
 
 def write_glb(path, parts, empties=()):
-    """parts: (name, vertices, faces, rgba 0..1, normals or None). empties: (name, position)."""
+    """parts: (name, vertices, faces, rgba 0..1, normals or None[, uv]). empties: (name, position)."""
     blob = b''
     views, acc, meshes, nodes = [], [], [], []
 
@@ -109,7 +109,7 @@ def write_glb(path, parts, empties=()):
         acc.append(d)
         return len(acc) - 1
 
-    for name, v, f, c, n in parts:
+    for name, v, f, c, n, *rest in parts:
         at = {'POSITION': put(v.astype('<f4'), 'VEC3', 5126, 34962, lim=True)}
         if n is not None:
             b = np.zeros((len(n), 4), np.int8)
@@ -119,6 +119,8 @@ def write_glb(path, parts, empties=()):
             at['NORMAL'] = i
         if c is not None:
             at['COLOR_0'] = put(np.round(np.clip(c, 0, 1) * 255).astype(np.uint8), 'VEC4', 5121, 34962, norm=True)
+        if rest:
+            at['TEXCOORD_0'] = put(rest[0].astype('<f4'), 'VEC2', 5126, 34962)
         f = f.reshape(-1)
         idx = put(f.astype('<u2') if len(v) < 65535 else f.astype('<u4'), 'SCALAR', 5123 if len(v) < 65535 else 5125, 34963)
         meshes.append({'name': name, 'primitives': [{'attributes': at, 'indices': idx}]})

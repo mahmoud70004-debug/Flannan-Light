@@ -1,9 +1,10 @@
 import * as THREE from 'three';
 
-const LOOPS = new Set(['sea', 'wind', 'rain', 'crackle', 'gull_loop', 'dread', 'room', 'oars', 'cylinder_noise', 'pen', 'wiping', 'chalk', 'pouring', 'breathing']);
+const LOOPS = new Set(['sea', 'wind', 'rain', 'crackle', 'gull_loop', 'dread', 'room', 'oars', 'cylinder_noise', 'pen', 'wiping', 'chalk', 'pouring', 'breathing', 'void']);
 
-/** Everything on the island goes through `world`; what is left when that is cut off goes through `below`. */
-export type Bus = 'world' | 'below';
+/** Everything on the island goes through `world`; what is left when that sinks away goes through `below`. `near` is what
+ * he hears wherever he is on the stair or under it: his own feet, and the emptiness. */
+export type Bus = 'world' | 'below' | 'near';
 
 export function dbToGain(db: number): number {
   if (db <= -79) return 0;
@@ -42,6 +43,7 @@ class SoundEngine {
   private filmLowPass: BiquadFilterNode | null = null;
   private worldGain: GainNode | null = null;
   private belowGain: GainNode | null = null;
+  private nearGain: GainNode | null = null;
   private sunk = false;
   private buffers = new Map<string, AudioBuffer>();
   private loading = new Map<string, Promise<AudioBuffer | null>>();
@@ -122,23 +124,28 @@ class SoundEngine {
     cave.buffer = ir;
     const back = ctx.createGain();
     back.gain.value = 0.5;
-    this.belowGain.connect(out);
-    this.belowGain.connect(cave);
+    this.nearGain = ctx.createGain();
+    for (const g of [this.belowGain, this.nearGain]) {
+      g.connect(out);
+      g.connect(cave);
+    }
     cave.connect(back);
     back.connect(out);
   }
 
-  /** Cuts the whole island off at a stroke, or gives it back over `seconds`. */
-  public sink(down: boolean, seconds = 0.03): void {
+  /** Lets the whole island sink away under stone over `seconds`, the high sounds first, or gives it back. */
+  public sink(down: boolean, seconds: number): void {
     this.sunk = down;
-    if (!this.ctx || !this.worldGain || !this.belowGain) return;
+    if (!this.ctx || !this.worldGain || !this.belowGain || !this.filmLowPass) return;
     const now = this.ctx.currentTime;
+    const tau = Math.max(0.008, seconds / 3);
     const w = this.worldGain.gain;
     w.cancelScheduledValues(now);
-    w.setTargetAtTime(down ? 0 : 1, now, Math.max(0.008, seconds / 3));
-    const b = this.belowGain.gain;
-    b.cancelScheduledValues(now);
-    b.setTargetAtTime(0, now, 0.02);
+    w.setTargetAtTime(down ? 0 : 1, now, tau);
+    const f = this.filmLowPass.frequency;
+    f.cancelScheduledValues(now);
+    f.setTargetAtTime(down ? 160 : 3800, now, down ? tau * 0.55 : tau * 0.8);
+    if (!down) this.hearBelow(0, Math.min(seconds, 0.8));
   }
 
   /** How much of what is down there he can hear. */
@@ -150,7 +157,7 @@ class SoundEngine {
   }
 
   private bus(name: Bus): AudioNode | null {
-    return name === 'below' ? this.belowGain : this.filmLowPass;
+    return name === 'below' ? this.belowGain : name === 'near' ? this.nearGain : this.filmLowPass;
   }
 
   public getContext(): AudioContext | null {
@@ -274,7 +281,8 @@ class SoundEngine {
     g.gain.value = dbToGain(volumeDb);
 
     const panner = this.ctx.createPanner();
-    panner.panningModel = 'HRTF';
+    // His own feet and hands need no working out of where they are, and that working out is dear on a telephone
+    panner.panningModel = name.startsWith('step_') || name.startsWith('bail') ? 'equalpower' : 'HRTF';
     panner.distanceModel = 'inverse';
     panner.refDistance = refDist;
     panner.maxDistance = maxDist;

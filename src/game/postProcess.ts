@@ -60,7 +60,7 @@ export class PostProcessPipeline {
       warm_gain: { value: 1.15 },
       dread: { value: 0 },
       eyelids: { value: 0 },
-      olive: { value: 0 },
+      depths: { value: 0 },
     };
 
     const mat = new THREE.ShaderMaterial({
@@ -101,7 +101,7 @@ export class PostProcessPipeline {
         uniform float warm_gain;
         uniform float dread;
         uniform float eyelids;
-        uniform float olive;
+        uniform float depths;
 
         varying vec2 vUv;
 
@@ -164,12 +164,13 @@ export class PostProcessPipeline {
           return vec3(pow(x, 0.86) * 1.02, pow(x, 1.12) * 0.80, pow(x, 1.62) * 0.55);
         }
 
-        // Under the island there is one colour, and everything is made of it.
-        vec3 oliveTone(float v) {
+        // Under the island the flame has no colour of its own left: there is one slate blue, and everything is made of it.
+        vec3 slate(float v) {
           float x = clamp(v, 0.0, 1.0);
-          vec3 lo = mix(vec3(0.012, 0.016, 0.004), vec3(0.150, 0.165, 0.030), smoothstep(0.0, 0.30, x));
-          vec3 hi = mix(lo, vec3(0.400, 0.430, 0.075), smoothstep(0.22, 0.62, x));
-          return mix(hi, vec3(0.735, 0.765, 0.255), smoothstep(0.58, 1.0, x));
+          vec3 a = mix(vec3(0.020, 0.043, 0.067), vec3(0.053, 0.094, 0.130), smoothstep(0.0, 0.16, x));
+          a = mix(a, vec3(0.150, 0.208, 0.255), smoothstep(0.12, 0.38, x));
+          a = mix(a, vec3(0.310, 0.385, 0.450), smoothstep(0.34, 0.68, x));
+          return mix(a, vec3(0.565, 0.645, 0.710), smoothstep(0.64, 1.0, x));
         }
 
         float lumaAt(vec2 uv) {
@@ -207,7 +208,7 @@ export class PostProcessPipeline {
           vec2 px = 1.0 / uTexSize;
           // and the eye takes it in by dabs, not by points
           vec2 dab = floor(vUv * uTexSize / vec2(4.0, 2.0));
-          vec2 at = vUv + (vec2(hash21(dab), hash21(dab + 41.7)) - 0.5) * vec2(2.6, 1.5) * px * olive;
+          vec2 at = vUv + (vec2(hash21(dab), hash21(dab + 41.7)) - 0.5) * vec2(1.5, 0.9) * px * depths;
           vec3 src = sampleSrgb(at);
           float warm = clamp(((src.r - src.b) - 0.07) * 3.1, 0.0, 1.0) * warm_gain;
           float l = lumaOf(src);
@@ -275,16 +276,16 @@ export class PostProcessPipeline {
           float bVal = bayer4(bx + by * 4);
 
           if (mode == 1) {
-            float g = (hash21(vec2(p) + floor(uTime * 12.0) * 17.0) - 0.5) * (grain + dread * 0.05 + olive * 0.03);
+            float g = (hash21(vec2(p) + floor(uTime * 12.0) * 17.0) - 0.5) * (grain + dread * 0.05 + depths * 0.03);
             float t4 = (bVal + 0.5) / 16.0 - 0.5;
             float q = float(photo_levels - 1);
             float v = clamp(lum + g, 0.0, 1.0) * q + t4 * (dither_amount * 0.50);
             float warmMix = clamp(warm + warmBleed * 0.9, 0.0, 1.0);
             float vq = floor(v + 0.5) / q;
             vec3 graded = mix(ramp(vq), lamplight(vq), warmMix);
-            // Preserve crisp shadow depth and cool slate separation
-            graded = mix(graded, oliveTone(vq), olive);
-            vec3 naturalHint = mix(vec3(l), src, 0.24 * (1.0 - olive));
+            // Preserve crisp shadow depth and cool separation
+            graded = mix(graded, slate(vq), depths);
+            vec3 naturalHint = mix(vec3(l), src, 0.24 * (1.0 - depths));
             gl_FragColor = vec4(mix(graded, graded * (0.86 + naturalHint * 0.22), 0.30), 1.0);
           } else {
             float threshold = (bVal + 0.5) / 16.0;
@@ -294,7 +295,7 @@ export class PostProcessPipeline {
             int idx = int(lo) + ((v - lo) > threshold ? 1 : 0);
             idx = clamp(idx, 0, levels - 1);
             gl_FragColor = vec4(mix(tone(idx), lamplight(float(idx) / float(levels - 1)), warm), 1.0);
-            gl_FragColor.rgb = mix(gl_FragColor.rgb, oliveTone(float(idx) / float(levels - 1)), olive);
+            gl_FragColor.rgb = mix(gl_FragColor.rgb, slate(float(idx) / float(levels - 1)), depths);
           }
         }
       `,

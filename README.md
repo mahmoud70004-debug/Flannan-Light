@@ -27,12 +27,15 @@ npm run build
   - `slate.ts` the salt on the window and the strokes on the slate.
   - `figures.ts`, `props.ts` the people and the things.
 - `src/game/tunnel.ts` the walled-up door, the old stair and the rock below it.
+- `src/game/caveMaterial.ts` how the rock is lit: by the keeper's lantern and by nothing else.
+- `src/game/sunShadow.ts` draws the sun's shadow again only when something near enough to be seen has moved.
 - `src/components/` the title screen, the HUD, pages and menus.
 - `tools/audio/` scripts that record the voice lines and synthesise the effects.
 - `tools/figures/` Martin, the other one and the keeper's hand, sculpted as distance fields and built in Blender. After a change:
   `pip install bpy scikit-image scipy pillow`, then `python tools/figures/build.py stand public/assets/models` (also `row`, `other`, and `hand` with `SIZE=512`).
   It also leaves its textures and a `.blend` in that folder; only the `.glb` files belong in the game.
 - `tools/below/` the rock and the one who sits in it, sculpted the same way: `python tools/below/carve.py public/assets/models`, then `sitter.py`.
+  `grain.py` draws the three grains it is covered with, into `public/assets/textures`.
 - `docs/` earlier design documents. They were written for the Godot version and describe intent, not the current code.
 
 ## Controls

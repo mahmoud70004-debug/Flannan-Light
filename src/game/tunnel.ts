@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { AudioEngine } from './audio';
+import { caveLight, caveMaterial, loadGrain } from './caveMaterial';
 import { CELLAR_ANNEX_BOUNDS, HIDDEN_DOOR } from './lighthouseLayout';
 import type { CollisionWorld } from './physics';
 import { RoomKit } from './roomKit';
@@ -192,9 +193,8 @@ export class Below extends RoomKit {
   private readonly stones: Stone[] = [];
   private readonly wet: THREE.Mesh;
   private readonly cave = new THREE.Group();
-  private t = 0;
   private pulled = 0;
-  private readonly water = new THREE.MeshStandardMaterial({ color: 0x0b0f10, roughness: 0.3, metalness: 0.35 });
+  private late: THREE.Mesh | null = null;
   private readonly rolling = [false, false, false];
 
   /** Before the casks are moved, and after. */
@@ -240,6 +240,12 @@ export class Below extends RoomKit {
   public static readonly BED_AT = V(-26.9, -9.6, -2.3);
   public static readonly BOOTS_AT = V(-28.7, -10.5, -30.0);
   public static readonly WATER_AT = V(-36.9, -11.6, -32.2);
+
+  // As tools/below/carve.py prints them
+  public static readonly SLEEPER_AT = V(-24.6, -9.0, -7.64);
+  public static readonly WORM_AT = V(-27.6, -9.8, -9.46);
+  public static readonly POST_AT = V(-27.93, -8.82, -9.82);
+  public static readonly LATE_AT = V(-26.3, -9.0, -11.5);
 
   // ------------------------------------------------------------------ masonry
 
@@ -456,57 +462,55 @@ export class Below extends RoomKit {
 
   // ------------------------------------------------------------------ the rock
 
-  /** The carved part, made by tools/below/carve.py. */
+  /** The carved part, made by tools/below/carve.py, and its grain, drawn by tools/below/grain.py. */
   public async load(url: (path: string) => string): Promise<void> {
-    const { scene } = await new GLTFLoader().loadAsync(url('assets/models/below.glb'));
-    const stone = Tex.cave(2.6, 0.8);
-    const smooth = Tex.cave(1.5, 1.2);
+    const [{ scene }] = await Promise.all([new GLTFLoader().loadAsync(url('assets/models/below.glb')), loadGrain(url)]);
+    const wall = caveMaterial('wall');
+    const pale = caveMaterial('hide', 0.85);
+    const small = caveMaterial('hide', 0.4);
+    const weed = caveMaterial('weed');
+    const made: Record<string, THREE.Material> = { rock: wall, weed, roots: small, faces: small, hands: small, posts: small, late: small, worm: small, boots: small };
     const meshes: THREE.Mesh[] = [];
     scene.traverse((o) => {
       if ((o as THREE.Mesh).isMesh) meshes.push(o as THREE.Mesh);
     });
     for (const m of meshes) {
-      // Every face for itself, as if it had been laid on with a flat brush
-      const flat = m.name === 'rock' || m.name === 'stones';
-      const g = flat ? m.geometry.toNonIndexed() : m.geometry;
-      g.deleteAttribute('normal');
-      g.computeVertexNormals();
-      if (flat) {
-        const c = g.getAttribute('color');
-        const out = new Float32Array(c.count * 4);
-        for (let i = 0; i < c.count; i++) {
-          const k = 0.8 + 0.4 * texHash(Math.floor(i / 3), 17);
-          for (let j = 0; j < 3; j++) out[i * 4 + j] = c.getX(i) * k;
-          out[i * 4 + 3] = c.getW(i) * k;
-        }
-        g.setAttribute('color', new THREE.BufferAttribute(out, 4));
-      }
-      m.geometry = g;
-      m.material = flat ? stone : smooth;
       this.cave.add(m);
       m.updateWorldMatrix(true, false);
-      if (m.name !== 'bones' && m.name !== 'boots') this.collision.addMeshTriangles(m, m.matrixWorld);
+      if (m.name === 'walk') {
+        // For feet and shoulders only
+        this.collision.addMeshTriangles(m, m.matrixWorld);
+        m.removeFromParent();
+        m.geometry.dispose();
+        continue;
+      }
+      m.material = made[m.name.replace(/_\d$/, '')] ?? pale;
+      m.matrixAutoUpdate = false;
+      if (m.name === 'late') this.late = m;
     }
-    // The boat's-rib bones and the row of boots are too fine to be walked against piece by piece
+    // The bed and the row of boots are too fine to be walked against piece by piece
     const block = (at: THREE.Vector3, size: THREE.Vector3, sees = false) => {
       this.cave.updateWorldMatrix(true, false);
       this.collision.addBox(size, at, this.cave.matrixWorld, sees);
     };
-    block(V(-22.6, -9.9, -6.4), V(3.9, 1.2, 1.7));
+    block(V(-26.95, -9.95, -2.3), V(1.24, 1.0, 2.36));
     block(V(-28.7, -10.6, -30.05), V(2.9, 0.5, 0.5));
     block(V(-37.2, -10.6, -33.0), V(5, 4, 1.4));
     block(Below.SEAT.clone().add(V(0.35, -0.9, 0)), V(2.1, 2.2, 2.0));
-    const swell = Tex.dabs().texture.clone();
-    swell.repeat.set(2.5, 2);
-    swell.needsUpdate = true;
-    this.water.bumpMap = swell;
-    this.water.bumpScale = 3;
-    const water = new THREE.Mesh(
-      new THREE.PlaneGeometry(6, 8).rotateX(-Math.PI / 2),
-      this.water,
-    );
+    const water = new THREE.Mesh(new THREE.PlaneGeometry(6, 8).rotateX(-Math.PI / 2), caveMaterial('water'));
     water.position.set(-37.4, Below.WATER_Y, -34.2);
     this.cave.add(water);
+  }
+
+  /** From the fourth day there is one post more by the mouth than there was. */
+  public oneMore(on: boolean): void {
+    if (this.late) this.late.visible = on;
+  }
+
+  /** The only light there is: where the flame is, and how it burns. */
+  public light(flame: THREE.PointLight): void {
+    flame.getWorldPosition(caveLight.uLamp.value);
+    caveLight.uFlame.value = flame.intensity / 5.8;
   }
 
   // --------------------------------------------------------------- what is done
@@ -577,8 +581,7 @@ export class Below extends RoomKit {
 
   public update(dt: number): boolean {
     this.door.update(dt);
-    // It breathes with the tide outside
-    this.water.bumpMap?.offset.set((this.t += dt) * 0.012, 0.03 * Math.sin(this.t * 0.5));
+    caveLight.uTime.value += dt;
     let moved = false;
     this.stones.forEach((s, i) => {
       if (s.turn >= this.pulled || s.t >= 1) return;
@@ -606,5 +609,8 @@ export class Below extends RoomKit {
 }
 
 export function warmBelow(): void {
-  AudioEngine.warm(['stones1', 'stones2', 'stones3', 'cask', 'bolt1', 'bolt2', 'archdoor', 'archshut', 'step_dirt1', 'step_dirt2', 'step_dirt3', 'bail1', 'bail2', 'bail3', 'breathing', 'drip1', 'drip2']);
+  AudioEngine.warm([
+    ...['stones1', 'stones2', 'stones3', 'cask', 'bolt1', 'bolt2', 'archdoor', 'archshut', 'bail1', 'bail2', 'bail3', 'breathing', 'drip1', 'drip2'],
+    ...['void', 'step_weed1', 'step_weed2', 'step_weed3', 'step_weed4', 'step_weed5', 'settle1', 'settle2', 'drag1', 'drag2'],
+  ]);
 }

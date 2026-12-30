@@ -1961,7 +1961,8 @@ export class Lighthouse extends RoomKit {
   }
 
   public lanternWorld(): THREE.Vector3 {
-    this.group.updateMatrixWorld(true);
+    // The tower itself never moves, and its children are seen to when it is drawn
+    this.group.updateWorldMatrix(true, false);
     return new THREE.Vector3(0, Lighthouse.LANTERN_Y, 0).applyMatrix4(this.group.matrixWorld);
   }
 

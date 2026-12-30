@@ -644,27 +644,6 @@ export const Tex = {
     return mat;
   },
 
-  /** What is under the island. The colour's alpha says how much of the faint light down there falls on each point. */
-  cave(tileM: number, tint: number, anchor: THREE.Matrix4 | null = null): THREE.MeshStandardMaterial {
-    const mat = this.material(this.dabs(), 'dabs', tileM, tint, 1.1, true, 1, anchor);
-    mat.userData.anchorTo = (at: THREE.Matrix4) => this.cave(tileM, tint, at);
-    const base = mat.onBeforeCompile;
-    mat.customProgramCacheKey = () => `cave_v2_${tileM.toFixed(3)}${anchor ? '_anchored' : ''}`;
-    mat.onBeforeCompile = (shader, renderer) => {
-      base.call(mat, shader, renderer);
-      shader.fragmentShader = shader.fragmentShader.replace(
-        'reflectedLight.indirectDiffuse *= uIndirectScale;',
-        'reflectedLight.indirectDiffuse *= vColor.a * 28.0;',
-      );
-      // No sky and no beam comes down here, whatever their cones say
-      shader.fragmentShader = shader.fragmentShader.replace(
-        '#include <lights_fragment_begin>',
-        THREE.ShaderChunk.lights_fragment_begin.replace('( NUM_SPOT_LIGHTS > 0 )', '( 0 > 1 )').replace('( NUM_DIR_LIGHTS > 0 )', '( 0 > 1 )'),
-      );
-    };
-    return mat;
-  },
-
   /**
    * The grain of these materials is laid out in the world, which is right for walls and wrong for anything that is
    * picked up or swung: it would slide through its own wood. This fixes the grain to each mesh as it stands now.

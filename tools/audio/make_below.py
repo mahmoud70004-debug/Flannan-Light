@@ -70,13 +70,6 @@ save("archdoor", x + lp(N(d), 160) * 0.12 * np.sin(np.pi * t / d), 0.5)
 t = T(1.6)
 save("archshut", np.sin(2 * np.pi * (46 + 30 * np.exp(-t / 0.03)) * t) * np.exp(-t / 0.28) + lp(N(1.6), 240) * np.exp(-t / 0.06) * 2.2 + bp(N(1.6), 400, 1600) * np.exp(-t / 0.02) * 0.4, 0.8)
 
-# Boots on wet grit.
-for i in range(3):
-    t = T(0.3); x = lp(N(0.3), 190 + 30 * i) * env(t, 0.004, 0.035) * 2.0
-    for _ in range(26):
-        q = T(0.012); put(x, 0.01 + abs(rng.normal(0, 0.06)), bp(N(0.012), 1800, 6500) * np.exp(-q / 0.003), rng.uniform(0.1, 0.45))
-    save(f"step_dirt{i + 1}", x, 0.6)
-
 # The bail of the lantern turning in its ears.
 for i in range(3):
     d = 0.34 + 0.07 * i; t = T(d); f = 1180 + 210 * i + 260 * np.sin(np.pi * t / d) * (1 if i != 1 else -1)
@@ -94,3 +87,54 @@ save("breathing", x, 0.4)
 for i in range(2):
     t = T(0.5); f = 640 + 260 * i + 900 * (1 - np.exp(-t / 0.02))
     save(f"drip{i + 1}", np.sin(2 * np.pi * np.cumsum(f) / SR) * np.exp(-t / 0.035) + bp(N(0.5), 1500, 5000) * np.exp(-t / 0.002) * 0.4, 0.4)
+
+# ------------------------------------------------ what there is instead of silence
+def loop_noise(d, shape):
+    """Noise with a given spectrum that joins on to itself without a seam."""
+    n = int(d * SR); f = np.fft.rfftfreq(n, 1 / SR)
+    x = np.fft.irfft(shape(f) * np.exp(2j * np.pi * rng.random(len(f))), n)
+    return x / x.std()
+def swell(d, turns, phase, lo):
+    t = T(d); return lo + (1 - lo) * (0.5 + 0.5 * np.sin(2 * np.pi * turns * t / d + phase)) ** 1.6
+bell = lambda f, c, w: np.exp(-((f - c) / w) ** 2)
+
+# A very large room with nobody in it. The low notes are for those who can hear them, the hollow ones for a telephone.
+d = 26.0; t = T(d)
+x = loop_noise(d, lambda f: bell(f, 52, 9) + 0.5 * bell(f, 78, 6)) * 0.9 * swell(d, 3, 0.0, 0.55)
+for c, w, g, turns, ph in [(118, 7, 0.55, 2, 1.0), (176, 6, 0.50, 3, 2.6), (233, 9, 0.42, 5, 0.4), (331, 10, 0.30, 4, 4.0), (467, 16, 0.18, 7, 2.0)]:
+    x += loop_noise(d, lambda f: bell(f, c, w)) * g * swell(d, turns, ph, 0.22)
+x += loop_noise(d, lambda f: (f > 60) * (f / 200 + 0.3) ** -1.4 * (f < 2600)) * 0.34 * swell(d, 2, 3.3, 0.5)
+for c, g, ph in [(97, 0.20, 0), (98, 0.20, 1), (147, 0.10, 2), (155, 0.10, 0.5), (311, 0.035, 3)]:  # whole turns to the loop, so that they join too
+    x += np.sin(2 * np.pi * round(c * d) / d * t + ph) * g * swell(d, 3 + int(ph), ph, 0.1)
+x = x / np.abs(x).max() * 0.7
+with tempfile.NamedTemporaryFile(suffix=".wav") as f:
+    sf.write(f.name, x.astype(np.float32), SR)
+    subprocess.run(["ffmpeg", "-y", "-v", "error", "-i", f.name, "-ac", "1", "-c:a", "libvorbis", "-q:a", "2", os.path.join(OUT, "void.ogg")], check=True)
+print("void", round(float(np.sqrt((x ** 2).mean())), 3))
+
+# Boots in wet weed: it gives, it squeezes, it lets go.
+for i in range(5):
+    d = 0.52; t = T(d); r = rng.uniform
+    x = lp(N(d), 130 + 14 * i) * env(t, 0.006, 0.045) * 2.2
+    a, b = r(420, 620), r(1100, 1700)
+    for k in range(9):  # the squeeze, in small wet pops going up
+        q = T(0.05); f = a + (b - a) * (k / 9) ** 0.7 * r(0.8, 1.2)
+        put(x, 0.03 + 0.017 * k + r(0, 0.012), np.sin(2 * np.pi * (f + 500 * (q / 0.05)) * q) * np.exp(-q / r(0.007, 0.014)), r(0.10, 0.26))
+    x += bp(N(d), 500, 1900) * env(np.maximum(t - 0.02, 0), 0.05, 0.05) * 0.55
+    q = T(0.16); put(x, r(0.24, 0.29), bp(N(0.16), 700, 2600) * np.sin(np.pi * q / 0.16) ** 2 * (0.5 + 0.5 * np.sin(2 * np.pi * r(38, 60) * q)), r(0.25, 0.42))
+    for _ in range(34):  # the blades
+        q = T(0.014); put(x, abs(r(0, 0.36)), bp(N(0.014), 2200, 6800) * np.exp(-q / 0.004), r(0.03, 0.15))
+    save(f"step_weed{i + 1}", x, 0.6)
+
+# The ground easing itself, a long way in.
+for i in range(2):
+    d = 4.2; t = T(d)
+    x = lp(N(d), 110) * np.sin(np.pi * t / d) ** 2 * 2.4 + bp(N(d), 160, 420) * np.sin(np.pi * t / d) ** 4 * 0.8
+    for _ in range(16): put(x, 1.0 + abs(r(0, 2.2)), knock(r(0.05, 0.5)), r(0.03, 0.14))
+    save(f"settle{i + 1}", x, 0.45, 2)
+# And something soft being drawn along a wall.
+for i in range(2):
+    d = 1.9 + 0.5 * i; t = T(d); m = np.clip(np.sin(2 * np.pi * (1.3 + 0.3 * i) * t) + 0.35, 0, 1) * np.sin(np.pi * t / d)
+    x = bp(N(d), 260, 900) * m + bp(N(d), 900, 2400) * m ** 2 * 0.35
+    for _ in range(20): q = T(0.03); put(x, r(0.1, d - 0.2), np.sin(2 * np.pi * r(500, 1500) * q) * np.exp(-q / 0.006), r(0.05, 0.2))
+    save(f"drag{i + 1}", x, 0.4, 2)

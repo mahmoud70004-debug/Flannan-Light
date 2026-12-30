@@ -36,7 +36,8 @@ const FIRST_OPEN = 4;
 
 /**
  * The door behind the casks and everything past it. The rules down here: nothing jumps, nothing is ever heard that
- * is not there, the camera is always his, and the one sudden thing is that every sound stops.
+ * is not there, the camera is always his, and nothing is sudden: the sea grows as he goes down to it, and then, over
+ * a few steps, it is not there any more, and something larger and emptier is.
  */
 export class Under {
   public known: BelowProgress = { ...NOTHING_YET, said: [], seen: [] };
@@ -48,8 +49,12 @@ export class Under {
   private breath: PlayingSound | null = null;
   private breathing = false;
   private inside = false;
+  private hollow: PlayingSound | null = null;
+  private hollowAsked = false;
+  private hollowDb = -60;
   private bail = 5;
-  private drip = 30;
+  private drip = 14;
+  private far = 22;
   /** 0 breathing freely, 1 not at all. */
   private held = 0;
   private wasNear = false;
@@ -132,6 +137,7 @@ export class Under {
         b.door.set(done.has('below') ? 'bolted' : 'shut');
       } else b.door.set('open');
     }
+    b.oneMore(day > 3);
     b.setWet(day === 3 && !done.has('below'));
     // On the night they met it is where it was; after that there is only the place
     if (day <= 3) this.sitter.place(Below.SEAT, -Math.PI / 2);
@@ -322,6 +328,7 @@ export class Under {
       }
     }
     this.hearTheSea(p, dt);
+    this.hearTheHollow(p, dt);
     this.drawAir(p);
     const eye = st.player.head.position;
     const lit = st.player.lanternOn() ? st.player.flame : 0;
@@ -335,17 +342,16 @@ export class Under {
     this.smallSounds(dt);
   }
 
-  /** The one sudden thing. Between one step and the next there is no sea, no wind, no clock and no blue. */
+  /** The sea goes from him in three or four steps, the top of it first. What stays is the emptiness, and himself. */
   private *goUnder(): Scene {
     const st = this.st;
-    AudioEngine.sink(true);
-    st.olive = 1;
+    AudioEngine.sink(true, 4.2);
+    AudioEngine.hearBelow(1, 2.5);
+    st.depths = 1;
     st.subtitle(null);
     this.held = 0;
     this.d.direct('', '', null);
-    yield 2.4;
-    // Then himself
-    AudioEngine.hearBelow(1, 1.4);
+    yield 1.6;
     if (!this.breathing) {
       this.breathing = true;
       void AudioEngine.play('breathing', -13, undefined, 'below').then((s) => {
@@ -359,11 +365,14 @@ export class Under {
   private surface(cut: boolean): void {
     const st = this.st;
     AudioEngine.sink(false, cut ? 0.05 : 2.2);
-    st.olive = 0;
+    st.depths = 0;
     this.breathing = false;
     this.breath?.stop(0.2);
     this.breath = null;
     if (cut) {
+      this.hollow?.stop();
+      this.hollow = null;
+      this.hollowDb = -60;
       this.inside = false;
       st.talk = null;
       st.player.draught.set(0, 0, 0);
@@ -384,6 +393,34 @@ export class Under {
     if (this.known.seen.includes('count')) return;
     this.note('count');
     this.d.think('Thirty-nine. I counted thirty-eight going down.', 3.8);
+  }
+
+  /** It begins at the door, no louder than a shell held to the ear, and there is more of it the deeper he goes. */
+  private hearTheHollow(p: THREE.Vector3, dt: number): void {
+    const past = Below.contains(p);
+    const open = this.known.found ? this.below.door.openness : 0;
+    const by = p.y < -2.2 ? 1 - smoothstep(p.distanceTo(Below.DOOR_AT), 0.6, 3.2) : 0;
+    if (!past && open * by < 0.02) {
+      if (this.hollow) {
+        this.hollow.stop(1.6);
+        this.hollow = null;
+        this.hollowDb = -60;
+      }
+      return;
+    }
+    if (!this.hollow) {
+      if (this.hollowAsked) return;
+      this.hollowAsked = true;
+      void AudioEngine.play('void', -60, undefined, 'near').then((s) => {
+        this.hollow = s;
+        this.hollowAsked = false;
+      });
+      return;
+    }
+    // Close to the one that sits there even this draws back
+    const db = this.inside ? -3.5 - 7 * this.held : past ? lerp(-15, -5, Below.depth(p)) : -32 + 13 * open * by;
+    this.hollowDb += (db - this.hollowDb) * (1 - Math.exp(-(past ? 1.5 : 3) * dt));
+    this.hollow.setVolumeDb(this.hollowDb);
   }
 
   private hearTheSea(p: THREE.Vector3, dt: number): void {
@@ -409,7 +446,7 @@ export class Under {
     const depth = Below.depth(p);
     const near = 1 - clamp((p.x - Below.DOOR_AT.x) / 7.5, 0, 1);
     let db: number;
-    if (past) db = lerp(-1, 11, depth ** 1.2);
+    if (past) db = lerp(-1, 9, depth ** 1.2);
     else if (this.known.found) db = lerp(-13, -3, door.openness) + 3 * near;
     else db = (day >= 3 ? -13 : day === 2 ? -18 : -26) + 9 * near * near + (this.known.casks === 3 ? 4 : 0);
     db += 2.6 * Math.sin(this.st.elapsed * 0.82) * (0.4 + 0.6 * depth);
@@ -530,8 +567,12 @@ export class Under {
     const lit = this.st.player.lanternOn();
     if (!lit || !this.quiet()) return;
     const by = (at: THREE.Vector3, r: number, deg: number) => p.distanceTo(at) < r && this.sees(at, deg);
-    this.once('bones', by(V(-22.6, -9.7, -6.6), 4, 32), 'A whale. They can only be the ribs of a whale.', 3.8);
-    this.once('grub', by(V(-25.2, -10.1, -12), 2.6, 30), 'I would rather not touch that.', 3);
+    this.once('cords', p.x < -19.4 && p.x > -22.5, 'Roots, all along the walls. They go the way I am going.', 4);
+    this.once('sleeper', by(Below.SLEEPER_AT, 2.7, 34), 'That is a face. It is as long as I am, and its eyes are shut.', 4.4);
+    this.once('worm', by(Below.WORM_AT, 2.4, 30), 'A root. It has rings on it like a worm, but it is a root.', 4);
+    this.once('posts', by(Below.POST_AT, 2.6, 26), 'A post with a knob on the end of it. About as high as a man.', 4);
+    if (this.d.day() > 3) this.once('late', p.distanceTo(Below.LATE_AT) < 2.8 && this.sees(Below.LATE_AT, 34), 'There was one post by this mouth. Now there are two.', 4.6);
+    this.once('throat', p.z < -14.3 && p.z > -16.6 && p.x < -32, 'They have all got their eyes shut. All of them.', 4.2);
     this.once('bed', by(Below.BED_AT, 2.9, 32), 'Somebody lay here until the stone took the shape of him.', 4.4);
     this.once('boots', by(Below.BOOTS_AT, 3, 34), 'Sea boots. Eleven pairs, and every pair the same as mine.', 4.6);
     this.once('water', by(Below.WATER_AT, 3.6, 40), 'The tide is in. The way goes on underneath.', 4);
@@ -566,9 +607,18 @@ export class Under {
       void AudioEngine.playAt(`bail${1 + Math.floor(Math.random() * 3)}`, hand, -9, 6, 1.5, 'below');
     }
     if (this.held > 0.2) return;
+    this.far -= dt;
+    if (this.far <= 0) {
+      this.far = 26 + Math.random() * 34;
+      const n = 1 + Math.floor(Math.random() * 2);
+      const b = Math.random() * Math.PI * 2;
+      const from = st.player.position.clone().add(V(Math.sin(b) * 7, 0.6, Math.cos(b) * 7));
+      if (Math.random() < 0.62) void AudioEngine.playAt(`settle${n}`, from, -1, 30, 4, 'below');
+      else void AudioEngine.playAt(`drag${n}`, from, -11, 30, 3, 'below');
+    }
     this.drip -= dt;
     if (this.drip > 0) return;
-    this.drip = 34 + Math.random() * 40;
+    this.drip = 9 + Math.random() * 17;
     const a = Math.random() * Math.PI * 2;
     void AudioEngine.playAt(`drip${1 + Math.floor(Math.random() * 2)}`, st.player.position.clone().add(V(Math.sin(a) * 9, 1, Math.cos(a) * 9)), -4, 30, 2.5, 'below');
   }
@@ -661,6 +711,6 @@ export class Under {
     this.breathing = false;
     this.sea?.stop();
     this.breath?.stop();
-    AudioEngine.sink(false);
+    AudioEngine.sink(false, 0.05);
   }
 }

@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
-import { Tex, texHash } from '../tex';
+import { caveMaterial } from '../caveMaterial';
+import { texHash } from '../tex';
 
 let model: THREE.Object3D | null = null;
 
@@ -81,7 +82,7 @@ export class Sitter {
     const find = (n: string) => src.getObjectByName(n)!;
     for (const [n, tile] of [['head', 0.62], ['body', 1.1]] as const) {
       const m = find(n) as THREE.Mesh;
-      m.material = Tex.cave(tile, 1);
+      m.material = caveMaterial('hide', tile);
       m.frustumCulled = false;
       (n === 'head' ? this.head : this.root).add(m);
     }
