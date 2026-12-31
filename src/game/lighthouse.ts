@@ -1,3 +1,4 @@
+import { Hidden, type Opening } from './thrift';
 import * as THREE from 'three';
 import { RoomKit } from './roomKit';
 import { fit, lensGlass, Placer, type Standing } from './fittings';
@@ -246,6 +247,7 @@ export class Lighthouse extends RoomKit {
     const winSpecs: TowerWindowSpec[] = [
       { a: -95, halfDeg: 5.8, y0: 1.0, y1: 1.92, midY: 1.46, withLight: true },
     ];
+    this.towerWindows = winSpecs;
     for (const t of [150, 330, 510, 690, 870]) {
       let a = Lighthouse.stairAngle(t);
       if (Lighthouse.inCut(a, cuts)) a -= 25;
@@ -804,7 +806,10 @@ export class Lighthouse extends RoomKit {
     this.collision.addTriangles(wall.faces, this.group.matrixWorld, false);
 
     // Bars, panels, floor, funnel and curtains
-    this.group.add(fit('lamp', 1));
+    const lamp = fit('lamp', 1);
+    // The bars of the glass and the curtains are seen from anywhere on the island; the boards and the brasses are not
+    for (const o of lamp.children) if (/wood|brass|dark|chimney/.test(o.name)) this.of('lamp', o);
+    this.group.add(this.of('top', lamp));
 
     // The dome, with a gutter round its foot
     const apex = new THREE.Vector3(0, glassTop + 1.35, 0);
@@ -840,7 +845,7 @@ export class Lighthouse extends RoomKit {
     // Two great dished faces of ringed glass, open at the sides, where he gets at the burner
     const opticGroup = new THREE.Group();
     opticGroup.position.set(0, Lighthouse.TOP_Y + 0.98, 0);
-    opticGroup.add(fit('optic', 1, { glass: this.glassMat }));
+    opticGroup.add(this.of('top', fit('optic', 1, { glass: this.glassMat })));
     this.flameCore = new THREE.Mesh(
       new THREE.CylinderGeometry(0.07, 0.12, 0.34, 10),
       new THREE.MeshBasicMaterial({ color: 0xffffff, fog: false }),
@@ -883,7 +888,7 @@ export class Lighthouse extends RoomKit {
     clockGroup.position.set(-1.13, Lighthouse.TOP_Y + 0.002, 0.65);
     this.clockworkWheel = new THREE.Group();
     this.clockworkWheel.position.set(0, 0.78, 0.26);
-    this.clockworkWheel.add(fit('wheel', 1));
+    this.clockworkWheel.add(this.of('lamp', fit('wheel', 1)));
     const crank = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.028, 0.016), this._iron);
     crank.position.set(0.09, 0, 0.035);
     const hub = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.022, 0.06, 10).rotateX(Math.PI / 2), this._iron);
@@ -899,7 +904,7 @@ export class Lighthouse extends RoomKit {
     pulley.position.set(0.31, 1.06, 0.12);
     const bracket = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.03, 0.03), this._iron);
     bracket.position.set(0.275, 1.06, 0.12);
-    this.weight.add(fit('weight', 1));
+    this.weight.add(this.of('lamp', fit('weight', 1)));
     this.weight.position.set(0.31, 0.12, 0.12);
     clockGroup.add(cable, pulley, bracket, this.weight);
     this.group.add(clockGroup);
@@ -1032,7 +1037,7 @@ export class Lighthouse extends RoomKit {
     const tilt = -Math.atan(0.5 / 3.6);
     this.batchBox(new THREE.Vector3(3.5, 0.16, 3.75), new THREE.Vector3(0, 2.9, -4.75), this._darkWood, 1, new THREE.Matrix4().makeRotationX(tilt));
     // Boards, lining, the bed built into its corner, the stove and the shelf
-    this.group.add(fit('bed'));
+    this.group.add(this.of('bed', fit('bed')));
     this.collision.addBox(new THREE.Vector3(0.9, 0.42, 2.02), new THREE.Vector3(-0.83, 0.242, -5.03), this.group.matrixWorld);
     this.keepOff(-0.83, -5.03, 0.9, 2.04);
     this.collision.addBox(new THREE.Vector3(0.6, 0.7, 0.55), new THREE.Vector3(0.9, 0.382, -5.75), this.group.matrixWorld);
@@ -1102,7 +1107,7 @@ export class Lighthouse extends RoomKit {
       this.collision.addBox(new THREE.Vector3(w, 1.9, w), p, this.group.matrixWorld, false);
     }
     const all = things.done(1, false);
-    if (all) this.group.add(all);
+    if (all) this.group.add(this.of('lamp', all));
   }
 
   private furnishBedroom(): void {
@@ -1131,7 +1136,7 @@ export class Lighthouse extends RoomKit {
       .put('plate', 1.262, 1.846, -4.25, { turn: new THREE.Euler(0, 0, 1.36), scale: 1 })
       .put('basket', 1.19, 1.844, -4.0, { yaw: 90, size: [0.26, 0.11, 0.17] });
     const all = things.done(0.38, true);
-    if (all) this.group.add(all);
+    if (all) this.group.add(this.of('bed', all));
   }
 
   /** Furniture is walked round. Nothing is drawn for this, and nothing is hidden by it. */
@@ -1229,7 +1234,7 @@ export class Lighthouse extends RoomKit {
       .put('spade', 2.78, Lighthouse.FLOOR_Y, -2.72, { turn: new THREE.Euler(0, Math.PI / 2, 0.1, 'ZYX') })
       .put('pick', 2.8, Lighthouse.FLOOR_Y, -2.45, { turn: new THREE.Euler(Math.PI, Math.PI / 2, -0.1, 'ZYX') });
     const all = kit.done(0.38, true);
-    if (all) this.group.add(all);
+    if (all) this.group.add(this.of('shed', all));
 
     const top = new THREE.Vector3(Lighthouse.SHED_STAIR_X, Lighthouse.FLOOR_Y, Lighthouse.SHED_STAIR_TOP_Z);
     const bot = new THREE.Vector3(Lighthouse.SHED_STAIR_X, Lighthouse.STORE_FLOOR_Y, Lighthouse.SHED_STAIR_BOTTOM_Z);
@@ -1286,7 +1291,7 @@ export class Lighthouse extends RoomKit {
 
     const cp = Lighthouse.p(112, 2.15, 0);
     this.collision.addBox(new THREE.Vector3(0.74, 0.86, 0.5), new THREE.Vector3(0, 0, 0), this.group.matrixWorld.clone().multiply(new THREE.Matrix4().makeRotationY(degToRad(112)).setPosition(cp.x, 0.45, cp.z)));
-    this.group.add(fit('ground'));
+    this.group.add(this.of('ground', fit('ground')));
 
     // Wall coat rack & peg rail with hanging oilskin greatcoat & sou'wester hat (+28 deg, clear of the front door's swing)
     const pegIn = MeshBuilder.radial(28).negate();
@@ -1341,7 +1346,7 @@ export class Lighthouse extends RoomKit {
     on('basket', 0.18, 0, { size: [0.36, 0.14, 0.24] });
     on('jug', -0.2, 4, { scale: 0.9 });
     const all = things.done(0.38, true);
-    if (all) this.group.add(all);
+    if (all) this.group.add(this.of('ground', all));
   }
 
   private buildGroundRoutineProps(): void {
@@ -1941,8 +1946,107 @@ export class Lighthouse extends RoomKit {
     return this.lampLevel * this.lampLevel * this.beamStrength;
   }
 
+  /** What stands in each room, by the room; so that a room nobody can see into is not drawn. */
+  private readonly within = { ground: [], bed: [], shed: [], lamp: [], top: [] } as Record<'ground' | 'bed' | 'shed' | 'lamp' | 'top', THREE.Object3D[]>;
+  /** Set when the sun's shadow wants drawing again; whoever draws it clears it. */
+  public sunStale = false;
+  private readonly boxScratch = new THREE.Box3();
+  private readonly toTower = new THREE.Matrix4();
+  private towerWindows: readonly TowerWindowSpec[] = [];
+  /** The openings by which the island is seen from where the eye was last, or null if it stands open to it. */
+  public outlook: Opening[] | null = null;
+  private opening(x: number, y: number, z: number, r: number): Opening {
+    return { at: this.group.localToWorld(new THREE.Vector3(x, y, z)), r };
+  }
+  private fromTower: Opening[] | null = null;
+  private fromBed: Opening[] | null = null;
+  private fromShed: Opening[] | null = null;
+  private doorways: Record<'out' | 'shed' | 'bed', Opening> | null = null;
+
+  private readonly rooms = {
+    ground: new Hidden(() => this.within.ground),
+    bed: new Hidden(() => this.within.bed),
+    shed: new Hidden(() => this.within.shed),
+    lamp: new Hidden(() => this.within.lamp),
+    top: new Hidden(() => this.within.top),
+    store: new Hidden(() => [this.store.group]),
+    vault: new Hidden(() => {
+      const out: THREE.Object3D[] = [];
+      this.store.group.traverse((o) => {
+        if (o.name.startsWith('vault_')) out.push(o);
+      });
+      return out;
+    }),
+    below: new Hidden(() => [this.below.group]),
+    tower: new Hidden(
+      () => [this.group],
+      (o) => {
+        if (!o.geometry.boundingBox) o.geometry.computeBoundingBox();
+        const b = this.boxScratch.copy(o.geometry.boundingBox!).applyMatrix4(this.toTower.copy(this.group.matrixWorld).invert().multiply(o.matrixWorld));
+        return b.min.x > -2.8 && b.max.x < 2.8 && b.min.z > -2.8 && b.max.z < 2.8 && b.min.y > -0.4 && b.max.y < Lighthouse.TOP_Y - 0.15;
+      },
+    ),
+  };
+
+  private of<T extends THREE.Object3D>(room: 'ground' | 'bed' | 'shed' | 'lamp' | 'top', o: T): T {
+    this.within[room].push(o);
+    return o;
+  }
+
+  /** Which rooms can be seen into from `l`, in the tower's own space, through whatever doors stand open. */
+  private lookInto(l: THREE.Vector3): void {
+    const r = Math.hypot(l.x, l.z);
+    const under = l.y < -0.6 && (isPointInUndergroundVault(l.x, l.y, l.z, Lighthouse.STORE_FLOOR_Y) || Below.contains(l) || (l.x > 2.4 && l.x < 6.4 && l.z > -6.5 && l.z < 1.9));
+    const shed = !under && l.x > 2.4 && l.x < 6.4 && l.z > -6.5 && l.z < 1.9 && l.y < 2.9 && r > 3.0;
+    const bed = !under && Math.abs(l.x) < 1.6 && l.z < -2.6 && l.z > -6.5 && l.y < 2.8;
+    const tower = !under && !shed && !bed && r < 3.3 && l.y < Lighthouse.TOP_Y - 0.4;
+    const low = tower && l.y < 4.2;
+    const out = !under && !shed && !bed && !tower;
+    const near = (x: number, z: number, d: number) => out && l.y < 9 && Math.hypot(l.x - x, l.z - z) < d;
+    const toShed = this.stairDoor.openness > 0;
+    const toBed = this.bedroomDoor.openness > 0;
+    const toYard = this.entranceDoor.openness > 0;
+    if (!this.doorways) {
+      this.fromTower = this.towerWindows.map((s) => {
+        const a = (s.a * Math.PI) / 180;
+        const mid = Lighthouse.R_IN + 0.25;
+        return this.opening(Math.sin(a) * mid, s.midY, Math.cos(a) * mid, 0.95);
+      });
+      this.fromBed = [this.opening(0.45, 1.6, -6.4, 0.6)];
+      this.fromShed = [this.opening(6.45, 1.84, -1.2, 0.65)];
+      this.doorways = { out: this.opening(0, 1.1, 3.0, 1.55), shed: this.opening(2.9, 1.1, 0, 1.55), bed: this.opening(0, 1.1, -2.9, 1.55) };
+    }
+    const d = this.doorways;
+    if (tower) this.outlook = [...this.fromTower!, ...(toYard ? [d.out] : []), ...(toShed ? [d.shed] : []), ...(toBed ? [d.bed] : [])];
+    else if (bed) this.outlook = [...this.fromBed!, ...(toBed ? [d.bed] : [])];
+    else if (shed) this.outlook = [...this.fromShed!, ...(toShed ? [d.shed] : [])];
+    else this.outlook = null;
+    const ground = tower || (shed && toShed) || (bed && toBed) || near(-3, -0.3, 8) || (toYard && near(0, 3, 12));
+    this.rooms.ground.show(ground);
+    // The stair and all that hangs on it. A few of its windows can be looked into from the turf below them
+    this.rooms.tower.show(ground || l.y > 9 || (out && r < 10));
+    this.rooms.bed.show(bed || (low && toBed) || near(0.45, -6.4, 9));
+    this.rooms.shed.show(shed || under || (low && toShed) || near(6.5, -1.2, 8));
+    // The sun reaches in up there, and what was not drawn threw no shadow
+    if (this.rooms.lamp.show(l.y > 9)) this.sunStale = true;
+    this.rooms.top.show(out || l.y > 9);
+    // From the head of the stair the first room is seen and not the last. The whole is always put back before the part is
+    // taken away, for each remembers what it hid.
+    const store = shed || under || (low && toShed);
+    const vault = under || (shed && l.y < 0.9);
+    if (!vault && store) {
+      this.rooms.store.show(true);
+      this.rooms.vault.show(false);
+    } else {
+      this.rooms.vault.show(true);
+      this.rooms.store.show(store);
+    }
+    this.rooms.below.show(under);
+  }
+
   public setViewer(eye: THREE.Vector3): void {
     const l = this.group.worldToLocal(this.viewerScratch.copy(eye));
+    this.lookInto(l);
     // Looked at from outside, the lamp flares as the beam comes round to the one who is looking
     const turn = Math.atan2(-l.x, -l.z) - this.beamGroup.rotation.y;
     const flash = Math.pow(Math.abs(Math.cos(turn)), 60);

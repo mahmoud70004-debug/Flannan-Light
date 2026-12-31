@@ -8,14 +8,14 @@ import { Tex } from './tex';
  * furniture, tools and stones scanned by Poly Haven and brought to the lightness of this place (tools/props/bring.py).
  * They have to be here before the tower is built. Where they are not, as in the tests, the rooms stand empty.
  */
-type Stuff = 'wood' | 'iron' | 'brass' | 'linen' | 'wool' | 'stone' | 'rope' | 'dark' | 'dome' | 'chimney' | 'glass' | 'slate' | 'peat' | 'hull' | 'net' | 'wall';
+type Stuff = 'wood' | 'iron' | 'brass' | 'linen' | 'wool' | 'stone' | 'rope' | 'dark' | 'dome' | 'chimney' | 'glass' | 'slate' | 'peat' | 'hull' | 'net' | 'wall' | 'turf' | 'bone';
 
 const carved = new Map<string, THREE.BufferGeometry>();
 const scanned = new Map<string, THREE.BufferGeometry>();
 let sheet: THREE.Texture | null = null;
 
 /** Metres of the stuff that one picture of it covers. */
-const TILE: Partial<Record<Stuff, number>> = { wood: 0.9, iron: 1.1, dome: 1.6, linen: 0.5, wool: 0.45, stone: 1.1, rope: 0.12, slate: 0.9, peat: 0.6, hull: 0.9, net: 0.22, wall: 2.6 };
+const TILE: Partial<Record<Stuff, number>> = { wood: 0.9, iron: 1.1, dome: 1.6, linen: 0.5, wool: 0.45, stone: 1.1, rope: 0.12, slate: 0.9, peat: 0.6, hull: 0.9, net: 0.22, wall: 2.6, turf: 1.3 };
 
 export async function loadFittings(url: (path: string) => string): Promise<void> {
   if (sheet) return;
@@ -77,6 +77,7 @@ export function stuffOf(stuff: Stuff, indirect: number): THREE.Material {
   else if (stuff === 'peat') m = laid(Tex.scan('stone', Tex.rough), { roughness: 1 });
   else if (stuff === 'hull') m = laid(Tex.scan('timber', Tex.planks), { side: THREE.DoubleSide, roughness: 0.75 });
   else if (stuff === 'net') m = laid(Tex.burlap(), { side: THREE.DoubleSide });
+  else if (stuff === 'turf') m = laid(Tex.islandTurf(), { side: THREE.DoubleSide, roughness: 1 });
   else if (stuff === 'wall') m = laid(Tex.plaster());
   else if (stuff === 'brass') m = plain({ color: 0xd8d2c0, roughness: 0.36, metalness: 0.62 });
   else if (stuff === 'chimney')
@@ -118,6 +119,40 @@ export function fit(room: string, indirect = 0.38, own: Partial<Record<Stuff, TH
 }
 
 export const shapeOf = (name: string): THREE.BufferGeometry | undefined => carved.get(name);
+
+/** One carved thing set down many times over in one place, joined to a mesh for each stuff. */
+export class Strewer {
+  private readonly parts = new Map<Stuff, THREE.BufferGeometry[]>();
+
+  public put(what: string, at: THREE.Matrix4, tone = 1): this {
+    for (const [name, src] of carved) {
+      const [who, stuff] = name.split('_') as [string, Stuff];
+      if (who !== what) continue;
+      const g = src.clone().applyMatrix4(at);
+      if (tone !== 1) {
+        const c = g.getAttribute('color') as THREE.BufferAttribute;
+        for (let i = 0; i < c.count; i++) c.setXYZ(i, c.getX(i) * tone, c.getY(i) * tone, c.getZ(i) * tone);
+      }
+      const list = this.parts.get(stuff);
+      if (list) list.push(g);
+      else this.parts.set(stuff, [g]);
+    }
+    return this;
+  }
+
+  public done(shadow: boolean): THREE.Mesh[] {
+    const out: THREE.Mesh[] = [];
+    for (const [stuff, list] of this.parts) {
+      const m = new THREE.Mesh(BufferGeometryUtils.mergeGeometries(list, false)!, stuffOf(stuff, 1));
+      for (const g of list) g.dispose();
+      m.castShadow = shadow && stuff !== 'dark';
+      m.receiveShadow = true;
+      out.push(m);
+    }
+    this.parts.clear();
+    return out;
+  }
+}
 
 const sheets = new Map<number, THREE.MeshStandardMaterial>();
 

@@ -30,6 +30,7 @@ import { detectSoftwareGl, PostProcessPipeline } from './postProcess';
 import type { GameSettings } from './settings';
 import { StormDebris } from './stormDebris';
 import { Grounds } from './grounds';
+import { inTurn, Outlook, passOverDarkLamps, TURN } from './thrift';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { loadFigures } from './story/figures';
 import { Director } from './story/director';
@@ -152,6 +153,7 @@ export class FlannanGameEngine implements Stage {
   public chapel!: StFlannanChapel;
 
   private sun = new THREE.DirectionalLight(0xffffff, 2.8);
+  private readonly outlook = new Outlook();
   private sunShadow = new SunShadow(this.sun, this.scene);
   private hemi = new THREE.HemisphereLight(0xd8dce0, 0x36383c, 1.25);
   private ambient = new THREE.AmbientLight(0xd8dce0, 0.55);
@@ -248,6 +250,7 @@ export class FlannanGameEngine implements Stage {
 
     AudioEngine.muted = settings.muted;
 
+    passOverDarkLamps();
     this.renderer = new THREE.WebGLRenderer({
       antialias: false,
       powerPreference: 'high-performance',
@@ -455,8 +458,6 @@ export class FlannanGameEngine implements Stage {
     this.island.cutTerrainAndRegisterCollision(this.lighthouse.group.matrixWorld);
 
     const walkPts = this.island.walkPoints();
-    this.grounds = new Grounds(this.collision, this.lighthouse.group.matrixWorld, this.island.turf(), walkPts);
-    this.scene.add(this.grounds.group);
     this.stormDebris = new StormDebris(this.collision, walkPts);
     this.scene.add(this.stormDebris.group);
 
@@ -466,11 +467,17 @@ export class FlannanGameEngine implements Stage {
     this.chapel = new StFlannanChapel(this.collision, this.chapelSite());
     this.scene.add(this.chapel.group);
 
+    this.grounds = new Grounds(this.collision, this.lighthouse.group.matrixWorld, this.island.turf(), walkPts, this.chapel.group.position);
+    this.scene.add(this.grounds.group);
+    this.island.quarter();
+    for (const g of [this.grounds.group, this.chapel.group, this.stormDebris.group, this.tramway.group]) inTurn(g, TURN.about);
+
     this.updateAir(1);
 
     const w = this.container.clientWidth || window.innerWidth;
     const h = this.container.clientHeight || window.innerHeight;
     this.player = new PlayerController(this.scene, w / Math.max(h, 1));
+    inTurn(this.player.head, TURN.hand);
 
     const spawn = this.island.spawnPoint();
     this.player.position.copy(spawn);
@@ -887,10 +894,11 @@ export class FlannanGameEngine implements Stage {
       this.lighthouse.keepLightInside(this.player.head.position, this.player.lanternLight);
     }
     if (underground) this.lighthouse.below.light(this.player.lanternLight);
+    this.outlook.restore();
     this.lighthouse.setViewer(this.player.head.position);
     this.lighthouse.update(delta, windState);
     if (!under) {
-      this.grounds.see(this.player.head.position, indoors);
+      this.grounds.see(this.player.head.position, indoors, (this.scene.fog as THREE.FogExp2).density, Math.min(1, this.player.camera.fov / this.player.baseFov));
       this.stormDebris.update(delta, windState);
       this.grounds.update(delta, windState);
       this.gulls.update(delta);
@@ -953,7 +961,14 @@ export class FlannanGameEngine implements Stage {
       this.player.velocity.set(0, 0, 0);
     }
 
+    if (this.lighthouse.sunStale) {
+      this.lighthouse.sunStale = false;
+      this.sunShadow.redraw();
+    }
     if (!under) this.sunShadow.update(this.player.head.position);
+    // Not when the sun's shadow is to be drawn: what is left out would throw none, and be missed when he steps out
+    if (!under && this.lighthouse.outlook && !this.sun.shadow.needsUpdate)
+      this.outlook.cull(this.player.head.position, this.lighthouse.outlook, [this.island.group, this.grounds.group, this.stormDebris.group, this.tramway.group, this.chapel.group]);
     this.post.render(this.renderer, this.scene, this.player.camera, this.elapsed);
     this.emitHud(currentTarget);
     this.emitMarks();

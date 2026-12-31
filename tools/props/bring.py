@@ -21,7 +21,6 @@ src, out = sys.argv[1:3]
 SIZE = 2048
 # name: model, objects, triangles, side of its square, mean, spread, turn about the upright (degrees)
 P = {
-    'bed': ('old_bed_frame', '', 3600, 256, .52, .13, 0),
     'crate': ('wooden_crate_01', '', 1500, 384, .40, .12, 0),
     'box': ('wooden_crate_02', '', 900, 256, .42, .12, 90),
     'table': ('wooden_table_02', '', 196, 384, .44, .11, 0),
@@ -70,6 +69,13 @@ P = {
     'rock5': ('rock_moss_set_02', 'rock10$', 360, 0, .46, .12, 0),
     'rock6': ('rock_moss_set_02', 'rock12$', 360, 0, .46, .12, 0),
     'boulder': ('boulder_01', '', 900, 384, .46, .12, 0),
+    # the same, for the many small ones and for what is far off
+    'pock1': ('rock_moss_set_01', 'rock01$', 72, 0, .46, .12, 0),
+    'pock2': ('rock_moss_set_02', 'rock08$', 90, 0, .46, .12, 0),
+    'pock3': ('rock_moss_set_01', 'rock05$', 72, 0, .46, .12, 0),
+    'pock4': ('rock_moss_set_02', 'rock08$', 72, 0, .46, .12, 0),
+    'pock5': ('rock_moss_set_02', 'rock10$', 72, 0, .46, .12, 0),
+    'pock6': ('rock_moss_set_02', 'rock12$', 72, 0, .46, .12, 0),
 }
 only = os.environ.get('ONLY', '').split(',') if os.environ.get('ONLY') else None
 

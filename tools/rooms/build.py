@@ -603,7 +603,10 @@ for k in range(5):
 Y = 'yard'
 
 
-def rubble(at, d, half, tone=None, lean=0.0, c=.028):
+plainer = ('yard', 'bothya', 'bothyb', 'chapel', 'cairn')
+
+
+def rubble(at, d, half, tone=None, lean=0.0, c=.028, into='yard'):
     """One rough stone: `half` is half its length along d, its height and its thickness."""
     d = unit(np.asarray(d, float))
     s = np.array([d[2], 0, -d[0]])
@@ -612,7 +615,10 @@ def rubble(at, d, half, tone=None, lean=0.0, c=.028):
         for i, j in ((-1, -1), (1, -1), (1, 1), (-1, 1)):
             q = d * e * half[0] * U(.84, 1.06) + np.array([0, 1, 0]) * j * half[1] * U(.84, 1.05) + s * i * half[2] * U(.80, 1.08)
             p.append(np.asarray(at, float) + q + d * lean * j * half[1])
-    hexa((Y, 'stone'), p, U(.46, .74) if tone is None else tone, c)
+    tone = U(.46, .74) if tone is None else tone
+    hexa((into, 'stone'), p, tone, c)
+    if into in plainer:
+        hexa((into + 'far', 'stone'), p, tone * .96, 0)  # what stands in for it from far off
 
 
 # --- a dry wall round the station, to walk along in the dark; it has been let go
@@ -692,6 +698,7 @@ for path in ([(3.5, 6.5), (2.4, 6.1), (1.1, 5.6), (.1, 4.7)], [(-.9, 5.3), (-3.2
         w = v - c_ + [0, .02, 0]
         w[:, 1] = np.where(v[:, 1] > .02, .5, 0)
         put((Y, 'stone'), v, f, v[:, [0, 2]] + U(0, 5), U(.44, .62), .3, None, w)
+        A.setdefault((Y + 'far', 'stone'), []).append(tuple(np.copy(x) for x in A[(Y, 'stone')][-1]))  # too plain to be made plainer
         t += U(.62, .82)
 
 # --- slates, and what closes the gables under them
@@ -849,6 +856,211 @@ for k in range(3):
     rubble((0, .02, 0), (1, 0, .2 * k), (.13, .07, .10), .60, c=.03)
     A[(f'pebble{k}', 'stone')] = A[(Y, 'stone')][n_:]
     del A[(Y, 'stone')][n_:]
+    A[('yardfar', 'stone')].pop()
+
+# ================================================================== the rest of the island
+# The two bothies of the Clan MacPhail: beehives of dry stone, a crawl of a passage into each. Whoever slept there, it
+# was not keepers. Their mouths look to +z.
+def bothy(name, r0, tall, oval, fallen):
+    y, k = -.35, 0
+    while y < tall:
+        h = U(.13, .25) * (1 - .15 * y / tall)
+        m = max(0, y + h / 2) / tall
+        r = r0 * np.sqrt(max(0, 1 - m ** 2.3)) + .04
+        n = max(3, int(2 * np.pi * r / .46))
+        a = U(0, 6)
+        for i in range(n):
+            w = 2 * np.pi / n
+            b = a + w * (i + .5 + U(-.12, .12))
+            q = np.array([np.sin(b) * r * oval, y + h / 2, np.cos(b) * r])
+            if q[2] > 0 and abs(q[0]) < .36 and q[1] < .86:
+                continue
+            if fallen and q[1] > tall * .62 and np.cos(b - 2.2) > U(-.1, .5):
+                continue
+            q = q * np.array([U(.97, 1.03), 1, U(.97, 1.03)]) + [0, U(-.03, .03), 0]
+            rubble(q, (np.cos(b) * oval, U(-.10, .10), -np.sin(b)), (np.pi * r / n * U(.95, 1.28), h / 2 * U(1.0, 1.35), .20), lean=U(-.16, .16), c=.04, into=name)
+        y += h
+        k += 1
+    if not fallen:
+        rubble((0, tall - .02, 0), (1, 0, .3), (.42, .08, .34), .6, into=name)
+    # the passage, a man's length, roofed with slabs
+    for s_ in (-1, 1):
+        for i in range(3):
+            for j in range(4):
+                rubble((s_ * .50, -.12 + .25 * j, r0 + .02 + i * .38), (0, 0, 1), (.20, .135, .19), into=name)
+    for i in range(4):
+        rubble((0, .97 + U(-.01, .02), r0 - .12 + i * .33), (1, 0, 0), (.74, .075, .18), .60, into=name)
+    # and nothing to be seen inside
+    lathe((name, 'dark'), [(r0 * .86, -.3), (r0 * .84, tall * .35), (r0 * .62, tall * .66), (.02, tall * .84)], (0, 0, 0), .02, 14, caps=False)
+    for _ in range(26 if fallen else 12):
+        b = U(0, 6.28)
+        d = r0 + U(.35, 1.5)
+        q = np.array([np.sin(b) * d, U(-.02, .06), np.cos(b) * d])
+        if abs(q[0]) > .9 or q[2] < 0:
+            rubble(q, (U(-1, 1), U(-.2, .2), U(-1, 1)), (U(.12, .27), U(.07, .13), U(.1, .2)), into=name)
+
+
+bothy('bothya', 1.95, 2.05, 1.0, False)
+bothy('bothyb', 1.55, 1.75, 1.15, True)
+
+# a cairn on the highest of the west: field stones heaped by hand, none of them the same, and it leans
+y, k = -.2, 0
+while y < 1.7:
+    r = .95 * (1 - max(0, y) / 2.15) ** .8
+    h = U(.075, .125)
+    n = max(3, int(6.28 * r / U(.36, .5)))
+    for i in range(n):
+        b = 6.283 * (i + U(-.3, .3)) / n + k
+        d = r * U(.62, .86)
+        rubble((np.sin(b) * d + y * .05, y + h + U(-.04, .04), np.cos(b) * d), (np.cos(b), U(-.25, .25), -np.sin(b)), (U(.13, .29), h * U(.9, 1.35), U(.15, .27)), lean=U(-.25, .25), c=.04, into='cairn')
+    y += h * 1.75
+    k += 1.7
+rubble((.09, 1.84, 0), (.25, 1, .1), (.27, .09, .13), .66, into='cairn')
+for i in range(12):
+    b, d = U(0, 6.28), U(.9, 1.7)
+    rubble((np.sin(b) * d, .02, np.cos(b) * d), (U(-1, 1), U(-.2, .2), U(-1, 1)), (U(.1, .22), U(.06, .1), U(.1, .18)), into='cairn')
+
+# Saint Flannan's: rough stones over the plain walls that game/chapel.ts builds, in its own space
+LX, LZ, WH = 4.4, 3.4, 2.6
+for face, along, length in ((np.array([0, 0, -LZ / 2]), np.array([1., 0, 0]), LX), (np.array([0, 0, LZ / 2]), np.array([1., 0, 0]), LX), (np.array([LX / 2, 0, 0]), np.array([0, 0, 1.]), LZ), (np.array([-LX / 2, 0, 0]), np.array([0, 0, 1.]), LZ)):
+    y = -.5
+    while y < WH - .04:
+        h = min(U(.17, .30), WH + .03 - y)
+        t = -length / 2 - .06
+        while t < length / 2 + .02:
+            w = min(U(.28, .68), length / 2 + .08 - t)
+            q = face + along * (t + w / 2) + [0, y + h / 2, 0]
+            t += w
+            if w < .1:
+                continue
+            if face[0] < 0 and abs(q[2]) - w / 2 < .50 and y < 1.86 and y + h > -.1:
+                e = .43 if y < 1.55 else .62
+                a, b = q[2] - w / 2, q[2] + w / 2
+                if q[2] < 0:
+                    b = min(b, -e)
+                else:
+                    a = max(a, e)
+                if b - a < .1:
+                    continue
+                q[2], w = (a + b) / 2, b - a
+            rubble(q, along, (w / 2 + .006, h / 2 + .006, U(.05, .10)), c=.024, into='chapel')
+        y += h
+for r_ in range(4):
+    inset, y = r_ * .32, WH + r_ * .28
+    for face, along, length in ((np.array([0, 0, -LZ / 2 + inset]), np.array([1., 0, 0]), LX - 2 * inset), (np.array([0, 0, LZ / 2 - inset]), np.array([1., 0, 0]), LX - 2 * inset), (np.array([LX / 2 - inset, 0, 0]), np.array([0, 0, 1.]), LZ - 2 * inset), (np.array([-LX / 2 + inset, 0, 0]), np.array([0, 0, 1.]), LZ - 2 * inset)):
+        t = -length / 2 - .05
+        out = unit(face) if np.linalg.norm(face) > 0 else np.array([0, 0, 1.])
+        while t < length / 2:
+            w = U(.32, .62)
+            rubble(face - out * .10 + along * (t + w / 2) + [0, y + .16, 0], along, (w / 2 + .01, U(.145, .19), .22), lean=U(-.2, .2), into='chapel')
+            t += w
+for i in range(6):
+    for j in range(3):
+        rubble((-1.05 + i * .42, WH + 1.14 + U(-.03, .05), -.45 + j * .45), (1, 0, U(-.3, .3)), (.24, .12, .25), into='chapel')
+
+# The top of a stone that stands a finger out of a wall is thinner than a line of the picture, and in the sun it would
+# glitter as he walks by. They hold dirt and moss, so they are dark.
+for name, upto in (('chapel', 2.56), ('bothya', 1.15), ('bothyb', .95)):
+    for near in ('', 'far'):
+        for v, f, uv, n, c in A[(name + near, 'stone')]:
+            c[(np.asarray(n)[:, 1] > .45) & (v[:, 1] < upto), 0] *= .28
+
+# --- the bones of the island: beds of dark gneiss tilted out of the turf, and the white veins that run through it
+def bed(key, at, R, l, h, w, tone, vein=None):
+    """One bed of the rock, as the weather leaves it: thinned to its ends, broken across, no face of it quite flat."""
+    xs = np.sort(np.concatenate([np.linspace(-1, 1, 6)[1:-1] + rng.uniform(-.1, .1, 4), [-1, 1]]))
+    if vein is not None:
+        xs = np.sort(np.concatenate([[x for x in xs if abs(x - vein) > .1], [vein, vein + .05]]))
+    ring_ = np.array([(-1, -.8), (.1, -1), (1, -.7), (1.05, .35), (.62, .92), (-.2, 1), (-.85, .8), (-1.08, .1)])
+    slip = np.zeros(2)
+    v = []
+    for x in xs:
+        end = 1 - .52 * abs(x) ** 3.5
+        if rng.uniform() < .35:
+            slip = np.array([U(-.10, .10), U(-.12, .04)])  # a crack, and what is past it has settled
+        for a_, b_ in ring_:
+            v.append(np.array(at) + R @ np.array([x * l + b_ * U(-.05, .05), (b_ * U(.86, 1.1) + slip[1]) * h * end, (a_ * U(.88, 1.1) + slip[0]) * w * end]))
+    v, m, tri = np.array(v), len(ring_), []
+    n = len(xs)
+    for i in range(n - 1):
+        t = .98 if vein is not None and abs(xs[i] - vein) < 1e-6 else tone
+        for q in range(m):
+            a_, b_, c_, d_ = i * m + q, i * m + (q + 1) % m, (i + 1) * m + (q + 1) % m, (i + 1) * m + q
+            tri += [((a_, b_, c_), t), ((a_, c_, d_), t)]
+    for i in (0, n - 1):
+        tri += [((i * m, i * m + q, i * m + q + 1), tone * .9) for q in range(1, m - 1)]
+    mid = v.mean(0)
+    for f, t in tri:
+        c = v[list(f)]
+        nn = unit(np.cross(c[1] - c[0], c[2] - c[0]))
+        nn = nn if nn @ (c.mean(0) - mid) > 0 else -nn
+        e = unit(np.cross(nn, [.3, .1, 1]))
+        put((key, 'stone'), c, [(0, 1, 2)], np.stack([c @ e, c @ np.cross(nn, e)], 1), t, 0, np.tile(nn, (3, 1)), np.tile(nn, (3, 1)))
+
+
+for k in range(4):
+    dip = U(9, 20)
+    z_, top_ = -.55, -.05
+    for i in range(3 + k % 2):
+        h, w, l = U(.13, .24), U(.40, .62), U(1.0, 1.75) * (1 - .10 * i)
+        R = rot((0, 1, 0), U(-10, 10)) @ rot((0, 0, 1), U(-5, 5)) @ rot((1, 0, 0), dip + U(-4, 4))
+        bed(f'crag{k}', (U(-.45, .45), top_ + h * .5, z_), R, l, h, w, U(.40, .56), U(-.55, .55) if i % 2 == k % 2 else None)
+        z_ += w * U(.75, 1.0)
+        top_ += h * U(.35, .75) * (1 if i < 2 else -.6)
+    for _ in range(5):
+        rubble((U(-1.5, 1.5), .02, U(-1.1, 1.3)), (U(-1, 1), U(-.3, .3), U(-1, 1)), (U(.08, .2), U(.05, .1), U(.07, .15)), U(.4, .6), c=.03, into=f'crag{k}')
+
+# --- a burrow of a puffin: a lip of turf, and the dark
+g_ = 13
+aa = np.linspace(-np.pi * .98, np.pi * .98, g_)
+rr = np.array([.0, .06, .13, .22, .34, .50])
+X_, Y_, Z_ = np.zeros((g_, 6)), np.zeros((g_, 6)), np.zeros((g_, 6))
+for i, b in enumerate(aa):
+    back = (1 - np.cos(b)) / 2  # 0 at the mouth, 1 behind it
+    X_[i] = np.sin(b) * rr * (1.0 + .10 * np.sin(3 * b))
+    Z_[i] = np.cos(b) * rr * (.95 + .25 * (1 - back)) - .06 * back
+    Y_[i] = np.array([.20, .195, .17, .115, .035, -.05]) * back ** 1.3 + np.array([0, 0, .004, .006, 0, -.05]) * (1 - back ** 1.3)
+sheet(('burrow', 'turf'), X_, Y_, Z_, .60)
+# the hole goes in under the hump, and is higher than the ground before it
+n_ = 9
+ring_ = np.array([[np.sin(t) * .115, .078 + np.cos(t) * .080, .055 - np.cos(t) * .038] for t in np.arange(n_) * 6.283 / n_])
+put(('burrow', 'dark'), np.vstack([[[0, .078, .055]], ring_]), [(0, 1 + i, 1 + (i + 1) % n_) for i in range(n_)], np.zeros((n_ + 1, 2)), .015, 0, None, np.tile([0, .5, 1.], (n_ + 1, 1)))
+# and the earth kicked out of it
+for i in range(5):
+    rubble((U(-.12, .12), .0, U(.18, .42)), (U(-1, 1), 0, U(-1, 1)), (U(.02, .045), .014, U(.02, .04)), .42, c=.006, into='burrow')
+
+# --- a cushion of thrift, gone brown for the winter with the paper of its flowers still on it
+for k in range(2):
+    pts, f = [np.array([0, .115, 0])], []
+    for j, (r, y) in enumerate(((.12, .095), (.205, .03), (.22, -.05))):
+        for i in range(8):
+            b = 6.283 * (i + .5 * (j % 2)) / 8
+            pts.append(np.array([np.sin(b) * r * U(.85, 1.12), y * U(.85, 1.1), np.cos(b) * r * U(.85, 1.12)]))
+    for i in range(8):
+        j = (i + 1) % 8
+        f.append((0, 1 + i, 1 + j))
+        for q in (0, 8):
+            f += [(1 + q + i, 9 + q + i, 9 + q + j), (1 + q + i, 9 + q + j, 1 + q + j)]
+    v = np.array(pts)
+    put((f'thrift{k}', 'turf'), v, f, v[:, [0, 2]], .52, 0, None, v + [0, .06, 0])
+    for i in range(9):
+        b, r = U(0, 6.28), U(.02, .17)
+        q = np.array([np.sin(b) * r, .09 - r * .25, np.cos(b) * r])
+        t = q + [U(-.03, .03), U(.07, .12), U(-.03, .03)]
+        s_ = .017
+        o = [t + d * s_ for d in np.array([[1, 0, 0], [0, 0, 1], [-1, 0, 0], [0, 0, -1], [0, 1.1, 0], [0, -1.1, 0.]])]
+        put((f'thrift{k}', 'turf'), np.array(o), [(a_, (a_ + 1) % 4, 4) for a_ in range(4)] + [((a_ + 1) % 4, a_, 5) for a_ in range(4)], np.zeros((6, 2)), .98, 0, None, np.array(o) - t)
+
+# --- a sheep, long since
+rib = lambda x, s_, z: tube(('bones', 'bone'), [np.array([s_ * .15 * np.sin(b), .02 + .17 * np.sin(b * .5 + .5) * (1 if b < 2.2 else .6), z + .04 * b]) for b in np.linspace(.1, 2.6, 6)], .010, .92, 4)
+for i in range(6):
+    for s_ in (-1, 1):
+        if (i, s_) != (4, 1):
+            rib(0, s_, i * .075)
+tube(('bones', 'bone'), [(0, .16, -.12), (.01, .185, .1), (0, .18, .3), (-.02, .13, .52), (.02, .06, .66)], .019, .86, 5)
+lathe(('bones', 'bone'), [(.001, -.13), (.032, -.11), (.045, -.02), (.062, .05), (.05, .10), (.001, .12)], (.22, .055, .78), .95, 8, rot((1, 0, .3), 80))
+tube(('bones', 'bone'), [(-.3, .02, .1), (-.42, .02, .28)], .012, .9, 5)
+tube(('bones', 'bone'), [(.35, .02, .3), (.30, .02, .50)], .012, .9, 5)
 rows = [f'[{p_[0]:.2f}, {p_[2]:.2f}, {np.degrees(np.arctan2(d[0], d[2])):.1f}, {h:.2f}]' for p_, d, h in fence]
 with open(os.path.join(here, '..', '..', 'src', 'game', 'fence.ts'), 'w') as o:
     o.write('/** The dry wall round the station, a metre at a time: x, z, bearing in degrees, height. Written by tools/rooms/build.py. */\n'
@@ -864,9 +1076,10 @@ for room in sorted({k[0] for k in A}):
         if k[0] == room and k[1] in ('glass', 'chimney'):
             A[k] = [(v, f, uv, n, np.column_stack([c[:, 0], np.ones(len(c)), c[:, 1]])) for v, f, uv, n, c in A[k]]
 # the walls and slabs in four quarters, so that what is behind the player's back is not drawn
-for q in A.pop((Y, 'stone')):
-    m = q[0].mean(0)
-    A.setdefault((f'yard{int(m[0] > 0) + 2 * int(m[2] > -1)}', 'stone'), []).append(q)
+for near in ('', 'far'):
+    for q in A.pop((Y + near, 'stone')):
+        m = q[0].mean(0)
+        A.setdefault((f'yard{int(m[0] > 0) + 2 * int(m[2] > -1) + 4 * int(abs(m[0]) > abs(m[2] + 1))}{near}', 'stone'), []).append(q)
 parts = []
 for (room, stuff), g in sorted(A.items()):
     m, vs, fs, us, ns, cs = 0, [], [], [], [], []

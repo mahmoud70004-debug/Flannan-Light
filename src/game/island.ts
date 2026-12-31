@@ -1,3 +1,4 @@
+import { inTurn, quartered, TURN } from './thrift';
 import { cutFootprints } from './terrainCut';
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
@@ -65,6 +66,7 @@ export class Island {
   private skyUniforms!: Record<string, THREE.IUniform>;
   private skyDome!: THREE.Mesh;
   private rockMeshes: THREE.Mesh[] = [];
+  private innerSea!: THREE.Mesh;
   private terrainMeshes: Array<{ mesh: THREE.Mesh }> = [];
 
   constructor(collision: CollisionWorld) {
@@ -205,6 +207,19 @@ export class Island {
       cutFootprints(mesh.geometry, invLh.clone().multiply(mesh.matrixWorld), Lighthouse.footprints(), 1.2);
       this.collision.addMeshTriangles(mesh, mesh.matrixWorld);
     }
+  }
+
+  /** Once everything has asked the rock what it wanted to know: sea and land in squares, to be drawn only where he looks. */
+  public quarter(): void {
+    this.group.updateMatrixWorld(true);
+    for (const [m, cell, slack] of [[this.innerSea, 66, 3], ...this.rockMeshes.map((r) => [r, 44, 0] as const)] as Array<[THREE.Mesh, number, number]>) {
+      const parts = quartered(m, cell, slack);
+      if (parts.length < 2) continue;
+      m.parent!.add(...parts);
+      m.removeFromParent();
+      for (const p of parts) p.renderOrder = m === this.innerSea ? TURN.sea : TURN.land;
+    }
+    inTurn(this.group, TURN.land);
   }
 
   public turf(): THREE.Mesh[] {
@@ -417,7 +432,7 @@ export class Island {
     });
 
     // High-resolution subdivided sea near the island + non-overlapping outer horizon skirt strips
-    const innerSea = new THREE.Mesh(new THREE.PlaneGeometry(260, 260, 144, 144), mat);
+    const innerSea = (this.innerSea = new THREE.Mesh(new THREE.PlaneGeometry(260, 260, 144, 144), mat));
     innerSea.rotation.x = -Math.PI / 2;
     innerSea.position.y = SEA_Y;
     this.group.add(innerSea);
@@ -570,7 +585,7 @@ export class Island {
 
     this.skyDome = new THREE.Mesh(new THREE.SphereGeometry(240, 28, 16), mat);
     this.skyDome.frustumCulled = false;
-    this.skyDome.renderOrder = -10;
+    this.skyDome.renderOrder = TURN.sky; // it is at the back of everything, and draws only where nothing is
     this.group.add(this.skyDome);
   }
 

@@ -448,7 +448,7 @@ export const Tex = {
       vertexColors: true,
     });
 
-    mat.customProgramCacheKey = () => 'island_coastal_terrain_v2';
+    mat.customProgramCacheKey = () => 'island_coastal_terrain_v3';
     mat.onBeforeCompile = (shader) => {
       shader.uniforms.uTurfMap = { value: turfEntry.texture };
       shader.uniforms.uTurfNormalMap = { value: turfNorm };
@@ -495,19 +495,28 @@ export const Tex = {
               f.y
             );
           }
+          // Three pictures from three sides, eighteen looks in all for one point of ground, and on the level nearly all of
+          // them for nothing. A side that would not show is not asked. The slopes are worked out first, outside of any
+          // choice, or the pictures would lose their distance.
+          vec3 tDx;
+          vec3 tDy;
+          vec4 tSide(sampler2D tex, vec2 uv, vec2 dx, vec2 dy) {
+            return textureGrad(tex, uv, dx, dy);
+          }
           float triScalar(sampler2D tex, vec3 wp, vec3 wn, float s) {
             vec3 an = tWeights(wn);
-            float tx = texture2D(tex, wp.zy * s).r;
-            float ty = texture2D(tex, wp.xz * s).r;
-            float tz = texture2D(tex, wp.xy * s).r;
-            return tx * an.x + ty * an.y + tz * an.z;
+            float r = 0.0;
+            if (an.x > 0.004) r += tSide(tex, wp.zy * s, tDx.zy * s, tDy.zy * s).r * an.x;
+            if (an.y > 0.004) r += tSide(tex, wp.xz * s, tDx.xz * s, tDy.xz * s).r * an.y;
+            if (an.z > 0.004) r += tSide(tex, wp.xy * s, tDx.xy * s, tDy.xy * s).r * an.z;
+            return r;
           }
           vec3 triNormalSample(sampler2D ntex, vec3 wp, vec3 wn, float s, vec2 nScale) {
             vec3 nrm = length(wn) > 0.0001 ? normalize(wn) : vec3(0.0, 1.0, 0.0);
             vec3 an = tWeights(nrm);
-            vec3 tX = texture2D(ntex, wp.zy * s).xyz * 2.0 - 1.0;
-            vec3 tY = texture2D(ntex, wp.xz * s).xyz * 2.0 - 1.0;
-            vec3 tZ = texture2D(ntex, wp.xy * s).xyz * 2.0 - 1.0;
+            vec3 tX = an.x > 0.004 ? tSide(ntex, wp.zy * s, tDx.zy * s, tDy.zy * s).xyz * 2.0 - 1.0 : vec3(0.0);
+            vec3 tY = an.y > 0.004 ? tSide(ntex, wp.xz * s, tDx.xz * s, tDy.xz * s).xyz * 2.0 - 1.0 : vec3(0.0);
+            vec3 tZ = an.z > 0.004 ? tSide(ntex, wp.xy * s, tDx.xy * s, tDy.xy * s).xyz * 2.0 - 1.0 : vec3(0.0);
             tX.xy *= nScale;
             tY.xy *= nScale;
             tZ.xy *= nScale;
@@ -518,6 +527,8 @@ export const Tex = {
         .replace(
           '#include <map_fragment>',
           `#ifdef USE_MAP
+            tDx = dFdx(vTerrainWPos);
+            tDy = dFdy(vTerrainWPos);
             float macroA = tNoise(vTerrainWPos.xz * 0.085);
             float macroB = tNoise(vTerrainWPos.xz * 0.27 + vec2(5.3, 1.9));
             float macro = macroA * 0.6 + macroB * 0.4;
@@ -527,13 +538,18 @@ export const Tex = {
             float screeBand = smoothstep(0.32, 0.56, slopeMask) * (1.0 - smoothstep(0.56, 0.85, slopeMask));
 
             float strata = sin(vTerrainWPos.y * 2.3 + macroA * 2.6) * 0.08;
-            float cliffFine = triScalar(map, vTerrainWPos, vTerrainWNorm, 0.25);
-            float cliffCoarse = triScalar(map, vTerrainWPos + vec3(4.1, 1.7, 2.9), vTerrainWNorm, 0.08);
-            float cliffVal = clamp((cliffFine * 0.62 + cliffCoarse * 0.38) + strata, 0.14, 1.15);
-
-            float turfFine = triScalar(uTurfMap, vTerrainWPos, vTerrainWNorm, 0.32);
-            float turfCoarse = triScalar(uTurfMap, vTerrainWPos + vec3(9.4, 0.0, 3.2), vTerrainWNorm, 0.09);
-            float turfVal = turfFine * 0.58 + turfCoarse * 0.42;
+            float cliffVal = 0.0;
+            if (slopeMask < 0.999) {
+              float cliffFine = triScalar(map, vTerrainWPos, vTerrainWNorm, 0.25);
+              float cliffCoarse = triScalar(map, vTerrainWPos + vec3(4.1, 1.7, 2.9), vTerrainWNorm, 0.08);
+              cliffVal = clamp((cliffFine * 0.62 + cliffCoarse * 0.38) + strata, 0.14, 1.15);
+            }
+            float turfVal = 0.0;
+            if (slopeMask > 0.001) {
+              float turfFine = triScalar(uTurfMap, vTerrainWPos, vTerrainWNorm, 0.32);
+              float turfCoarse = triScalar(uTurfMap, vTerrainWPos + vec3(9.4, 0.0, 3.2), vTerrainWNorm, 0.09);
+              turfVal = turfFine * 0.58 + turfCoarse * 0.42;
+            }
 
             float albedoVal = mix(cliffVal * 0.86, turfVal * 1.14, slopeMask);
             albedoVal = mix(albedoVal, albedoVal * 0.72, screeBand * 0.55);
@@ -555,8 +571,8 @@ export const Tex = {
           '#include <normal_fragment_maps>',
           `#ifdef USE_NORMALMAP_TANGENTSPACE
             float slopeN = smoothstep(0.52, 0.78, vTerrainWNorm.y) * smoothstep(2.1, 5.0, vTerrainWPos.y);
-            vec3 nCliff = triNormalSample(normalMap, vTerrainWPos, vTerrainWNorm, 0.25, normalScale);
-            vec3 nTurf = triNormalSample(uTurfNormalMap, vTerrainWPos, vTerrainWNorm, 0.32, normalScale * 0.78);
+            vec3 nCliff = slopeN < 0.999 ? triNormalSample(normalMap, vTerrainWPos, vTerrainWNorm, 0.25, normalScale) : vec3(0.0, 1.0, 0.0);
+            vec3 nTurf = slopeN > 0.001 ? triNormalSample(uTurfNormalMap, vTerrainWPos, vTerrainWNorm, 0.32, normalScale * 0.78) : vec3(0.0, 1.0, 0.0);
             vec3 worldN = normalize(mix(nCliff, nTurf, slopeN));
             #ifdef DOUBLE_SIDED
               worldN *= faceDirection;
