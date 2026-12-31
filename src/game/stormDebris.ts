@@ -5,6 +5,24 @@ import type { CollisionWorld } from './physics';
 import { HangingPendulum, type WindState } from './windPhysics';
 import { ensureClearOfWalkway } from './walkwayClearance';
 
+/** Turned on the lathe about its own y: rings of [radius, height], closed at both ends. */
+function round(b: MeshBuilder, at: THREE.Matrix4, rings: number[][], seg = 14): void {
+  const P = (r: number, y: number, i: number) => new THREE.Vector3(Math.sin((i / seg) * Math.PI * 2) * r, y, Math.cos((i / seg) * Math.PI * 2) * r).applyMatrix4(at);
+  const N = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z).transformDirection(at);
+  const out = (i: number) => N(Math.sin((i / seg) * Math.PI * 2), 0, Math.cos((i / seg) * Math.PI * 2));
+  for (let i = 0; i < seg; i++) {
+    for (let k = 0; k + 1 < rings.length; k++) {
+      const [r0, y0] = rings[k];
+      const [r1, y1] = rings[k + 1];
+      b.quadN(P(r0, y0, i), P(r0, y0, i + 1), P(r1, y1, i + 1), P(r1, y1, i), out(i), out(i + 1), out(i + 1), out(i));
+    }
+    for (const [ring, up] of [[rings[0], -1], [rings[rings.length - 1], 1]] as const) {
+      const n = N(0, up, 0);
+      b.tri(P(0, ring[1], 0), P(ring[0], ring[1], i), P(ring[0], ring[1], i + 1), n, n, n);
+    }
+  }
+}
+
 export class StormDebris {
   public group = new THREE.Group();
   private collision: CollisionWorld;
@@ -318,11 +336,11 @@ export class StormDebris {
       : new THREE.Matrix4().makeRotationY(0.3);
     const center = toppled ? pos.clone().add(new THREE.Vector3(0, 0.35, 0)) : pos.clone().add(new THREE.Vector3(0, 0.45, 0));
 
-    wood.box(rot.clone().setPosition(center), new THREE.Vector3(0.58, 0.88, 0.58));
+    round(wood, rot.clone().setPosition(center), [[0.25, -0.44], [0.29, -0.2], [0.3, 0], [0.29, 0.2], [0.25, 0.44]]);
     // Barrel iron hoops
-    for (const dy of [-0.34, -0.15, 0.15, 0.34]) {
+    for (const [dy, r] of [[-0.36, 0.275], [-0.15, 0.305], [0.15, 0.305], [0.36, 0.275]]) {
       const hoopPos = center.clone().add(new THREE.Vector3(0, dy, 0).applyMatrix4(rot));
-      iron.box(rot.clone().setPosition(hoopPos), new THREE.Vector3(0.62, 0.045, 0.62));
+      round(iron, rot.clone().setPosition(hoopPos), [[r, -0.022], [r, 0.022]]);
     }
   }
 

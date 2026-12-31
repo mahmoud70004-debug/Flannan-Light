@@ -1,4 +1,6 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { AudioEngine } from './audio';
 import { RoomKit } from './roomKit';
 import { texHash } from './tex';
 import type { CollisionWorld } from './physics';
@@ -303,8 +305,11 @@ export class StoreRoom extends RoomKit {
     const bz = zS - 0.72;
     this.solid(new THREE.Vector3(1.3, 0.72, 1.15), new THREE.Vector3(bx, 0.36, bz), this._darkWoodIn);
     this.propBox(new THREE.Vector3(1.16, 0.35, 1.0), new THREE.Vector3(bx, 0.58, bz), this._ironIn);
-    this.propBox(new THREE.Vector3(0.04, 1.05, 0.04), new THREE.Vector3(bx + 0.72, 0.54, bz - 0.25), this._woodIn);
-    this.propBox(new THREE.Vector3(0.24, 0.28, 0.03), new THREE.Vector3(bx + 0.72, 0.16, bz - 0.25), this._ironIn);
+    // The shovel stands in the coal, where nobody has to step round it
+    this.propBox(new THREE.Vector3(0.04, 1.0, 0.04), new THREE.Vector3(bx - 0.3, 1.24, bz + 0.2), this._woodIn);
+    this.propBox(new THREE.Vector3(0.24, 0.2, 0.03), new THREE.Vector3(bx - 0.3, 0.8, bz + 0.2), this._ironIn);
+    this.hangHooks(annexCenterX + 0.65, H - 0.24, [-0.95, -0.55, 0.62]);
+    this.buildRings(waterPool.position, Math.min(cw, cd) - 0.36, 0.041);
 
     // 3. Spare Foghorn & Fresnel Prism Storage Chest (north bay)
     const fx = annexCenterX + 0.45;
@@ -324,7 +329,93 @@ export class StoreRoom extends RoomKit {
     // No lamp down here. Whatever is lit in the store, the keeper carried in.
   }
 
-  public update(delta: number): boolean {
-    return this.door.update(delta);
+  // ------------------------------------------------------------------ what stirs down here
+
+  private readonly hooks: THREE.Group[] = [];
+  private readonly rings: Array<{ mesh: THREE.Mesh; t: number }> = [];
+  private ringMost = 0.5;
+  private t = 0;
+  private drip = 4;
+  /** Air drawn along the room toward its west wall, 0..1. The hooks lean that way before anybody knows why. */
+  public pull = 0;
+  private pullNow = 0;
+
+  /** Chains for sides of mutton, with nothing on them. */
+  private hangHooks(x: number, y: number, zs: number[]): void {
+    zs.forEach((z, i) => {
+      const g = new THREE.Group();
+      g.position.set(x, y, z);
+      const parts: THREE.BufferGeometry[] = [];
+      const links = 5 + (i % 2);
+      for (let k = 0; k < links; k++) {
+        const l = new THREE.TorusGeometry(0.022, 0.0065, 5, 8);
+        l.scale(0.75, 1.35, 1);
+        if (k % 2) l.rotateY(Math.PI / 2);
+        l.translate(0, -0.02 - k * 0.046, 0);
+        parts.push(l);
+      }
+      const hook = new THREE.TorusGeometry(0.042, 0.009, 6, 12, Math.PI * 1.35);
+      hook.rotateZ(-Math.PI * 1.02);
+      hook.translate(0, -0.02 - links * 0.046 - 0.085, 0);
+      const shank = new THREE.CylinderGeometry(0.009, 0.009, 0.075, 6);
+      shank.translate(0.04, -0.02 - links * 0.046 - 0.04, 0);
+      parts.push(hook, shank);
+      const merged = mergeGeometries(parts, false)!;
+      for (const p of parts) p.dispose();
+      const m = new THREE.Mesh(merged, this._ironIn);
+      m.receiveShadow = true;
+      g.add(m);
+      this.group.add(g);
+      this.hooks.push(g);
+    });
+  }
+
+  /** Something drops into the cistern now and then, and the rings go out from it. */
+  private buildRings(at: THREE.Vector3, most: number, up: number): void {
+    this.ringMost = most / 2;
+    for (let i = 0; i < 3; i++) {
+      const mesh = new THREE.Mesh(
+        new THREE.RingGeometry(0.93, 1, 28).rotateX(-Math.PI / 2),
+        new THREE.MeshStandardMaterial({ color: 0x9fb4c2, roughness: 0.25, transparent: true, opacity: 0, depthWrite: false }),
+      );
+      mesh.position.copy(at).y += up + i * 0.0006;
+      mesh.scale.setScalar(0.01);
+      this.group.add(mesh);
+      this.rings.push({ mesh, t: 9 });
+    }
+  }
+
+  /** Whatever swings, whose grain has to be fixed to it. */
+  public loose(): THREE.Object3D[] {
+    return this.hooks;
+  }
+
+  /** `near`: he is in the store, or on the stair to it. */
+  public update(delta: number, near = true): boolean {
+    const moved = this.door.update(delta);
+    if (!near) return moved;
+    this.t += delta;
+    this.pullNow += (this.pull - this.pullNow) * (1 - Math.exp(-0.8 * delta));
+    this.hooks.forEach((h, i) => {
+      const own = this.t * (1.9 - i * 0.13) + i * 2.1;
+      const gust = 0.7 + 0.3 * Math.sin(this.t * 0.7 + i);
+      h.rotation.z = -this.pullNow * 0.3 * gust + (0.012 + 0.035 * this.pullNow) * Math.sin(own);
+      h.rotation.x = 0.014 * Math.sin(own * 0.83 + 1);
+    });
+    this.drip -= delta;
+    if (this.drip <= 0) {
+      this.drip = 6 + Math.random() * 11;
+      this.rings.forEach((r, i) => (r.t = -i * 0.28));
+      const at = this.group.localToWorld(this.rings[0].mesh.position.clone());
+      void AudioEngine.playAt(`drip${1 + Math.floor(Math.random() * 2)}`, at, -3, 20, 2.2);
+    }
+    for (const r of this.rings) {
+      if (r.t > 2.4) continue;
+      r.t += delta;
+      const k = Math.max(0, Math.min(1, r.t / 2.4));
+      r.mesh.scale.setScalar(0.02 + k * this.ringMost);
+      (r.mesh.material as THREE.MeshStandardMaterial).opacity = r.t > 0 ? 0.55 * (1 - k) ** 1.6 : 0;
+    }
+    return moved;
   }
 }

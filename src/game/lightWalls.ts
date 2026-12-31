@@ -11,6 +11,8 @@ import * as THREE from 'three';
 const R = 2.9; // just inside the masonry
 const R_OUT2 = 3.6 * 3.6; // the annexes open into the tower inside this radius
 const GROUND = -0.12;
+/** Under this there is no oil store, only the island, and the sea with its boats. */
+const CELLAR = -4.2;
 const TOP = 17.2;
 const SHED = { lo: [2.5, -60, -6.4], hi: [6.3, 2.85, 1.75] };
 const BED = { lo: [-1.45, -60, -6.25], hi: [1.45, 2.55, -2.5] };
@@ -108,7 +110,7 @@ export function openLine(a: P3, b: P3, doors: DoorsOpen): number {
   t = (-5.38 - a.z) / d.z;
   if (t > 0 && t < 1) {
     const c = at(t);
-    if (c.y < GROUND && c.x > -0.7) g *= band(c.x - 4.3, 0.55) * (1 - smooth(-1.32, -1.2, c.y)) * doors.w;
+    if (c.y < GROUND && c.y > CELLAR && c.x > -0.7 && c.x < 6.6) g *= band(c.x - 4.3, 0.55) * (1 - smooth(-1.32, -1.2, c.y)) * doors.w;
   }
   return g;
 }
@@ -186,6 +188,8 @@ float wallOpenLine( vec3 lightView, vec3 surfaceView ) {
   if ( g < 0.003 ) return 0.0;
   g *= wallBox( a, d, ${v3(SHED.lo)}, ${v3(SHED.hi)} );
   g *= wallBox( a, d, ${v3(BED.lo)}, ${v3(BED.hi)} );
+  // A leaf is not in its own shadow: it is a hand thick, and its near face lies on the wrong side of the line
+  #ifndef DOOR_LEAF
   t = ( 2.75 - a.z ) / d.z;
   if ( t > 0.0 && t < 1.0 ) {
     vec3 c = a + d * t;
@@ -201,10 +205,16 @@ float wallOpenLine( vec3 lightView, vec3 surfaceView ) {
     vec3 c = a + d * t;
     if ( c.y > ${f(GROUND)} && c.y < 2.2 ) g *= 1.0 - wallBand( c.z, 0.55 ) * ( 1.0 - uWallDoors.z );
   }
+  #endif
   t = ( -5.38 - a.z ) / d.z;
   if ( t > 0.0 && t < 1.0 ) {
     vec3 c = a + d * t;
-    if ( c.y < ${f(GROUND)} && c.x > -0.7 ) g *= wallBand( c.x - 4.3, 0.55 ) * ( 1.0 - smoothstep( -1.32, -1.2, c.y ) ) * uWallDoors.w;
+    if ( c.y < ${f(GROUND)} && c.y > ${f(CELLAR)} && c.x > -0.7 && c.x < 6.6 ) {
+      g *= wallBand( c.x - 4.3, 0.55 ) * ( 1.0 - smoothstep( -1.32, -1.2, c.y ) );
+      #ifndef DOOR_LEAF
+        g *= uWallDoors.w;
+      #endif
+    }
   }
   return g;
 }

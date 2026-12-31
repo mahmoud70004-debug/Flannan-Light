@@ -615,8 +615,14 @@ export class Director {
   private setBoat(pos: THREE.Vector3, yaw: number): void {
     const t = this.st.elapsed;
     const s = this.boatSwell;
-    this.boat.position.set(pos.x, 0.12 + s * (Math.sin(t * 1.15) * 0.16 + Math.sin(t * 2.08) * 0.05), pos.z);
-    this.boat.rotation.set(s * Math.sin(t * 1.02 + 0.6) * 0.045, yaw, s * Math.sin(t * 0.83) * 0.06, 'YXZ');
+    // It rides the same sea that is drawn: over the length of the hull, so that it does not follow every ripple
+    const isl = this.st.island;
+    const fx = Math.sin(yaw) * 1.3;
+    const fz = Math.cos(yaw) * 1.3;
+    const aft = isl.seaHeight(pos.x + fx, pos.z + fz, t);
+    const fore = isl.seaHeight(pos.x - fx, pos.z - fz, t);
+    this.boat.position.set(pos.x, 0.12 + s * (aft + fore) * 0.5, pos.z);
+    this.boat.rotation.set(s * THREE.MathUtils.clamp((fore - aft) / 2.6, -0.09, 0.09), yaw, s * Math.sin(t * 0.83) * 0.06, 'YXZ');
     this.boat.updateMatrixWorld(true);
   }
 
@@ -2957,6 +2963,7 @@ export class Director {
     this.tickTock(dt);
     this.feelForTheLantern(dt);
     this.warmRoom();
+    this.st.island.setBoat(this.boat.visible ? this.boat.matrixWorld : null);
     if (this.boat.visible) {
       rowOars(this.boat, this.st.elapsed, this.boatRowing);
       hangLamp(this.boat, this.st.elapsed, this.boatRowing);

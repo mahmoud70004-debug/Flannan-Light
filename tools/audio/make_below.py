@@ -98,19 +98,46 @@ def swell(d, turns, phase, lo):
     t = T(d); return lo + (1 - lo) * (0.5 + 0.5 * np.sin(2 * np.pi * turns * t / d + phase)) ** 1.6
 bell = lambda f, c, w: np.exp(-((f - c) / w) ** 2)
 
-# A very large room with nobody in it. The low notes are for those who can hear them, the hollow ones for a telephone.
+def raw(name, x, level):
+    """Without the fade at the end: these go round. `level`: rms of what a telephone can give, over 350 Hz."""
+    hi = sosfilt(butter(4, 350, "high", fs=SR, output="sos"), np.concatenate([x, x]))[len(x):]
+    x = x * level / hi.std(); m = np.abs(x).max()
+    x = np.tanh(x * 1.1) / 1.1 if m > 0.8 else x
+    with tempfile.NamedTemporaryFile(suffix=".wav") as f:
+        sf.write(f.name, x.astype(np.float32), SR)
+        subprocess.run(["ffmpeg", "-y", "-v", "error", "-i", f.name, "-ac", "1", "-c:a", "libvorbis", "-q:a", "2", os.path.join(OUT, name + ".ogg")], check=True)
+    print(name, "peak", round(float(np.abs(x).max()), 2), "rms", round(float(x.std()), 3))
+
+# A very large room with nobody in it. The low notes are for those who can hear them; what a telephone can give is
+# nearly all over 350 Hz, so the body of it is there: air going past the mouths of passages, each with its own note.
 d = 26.0; t = T(d)
-x = loop_noise(d, lambda f: bell(f, 52, 9) + 0.5 * bell(f, 78, 6)) * 0.9 * swell(d, 3, 0.0, 0.55)
-for c, w, g, turns, ph in [(118, 7, 0.55, 2, 1.0), (176, 6, 0.50, 3, 2.6), (233, 9, 0.42, 5, 0.4), (331, 10, 0.30, 4, 4.0), (467, 16, 0.18, 7, 2.0)]:
-    x += loop_noise(d, lambda f: bell(f, c, w)) * g * swell(d, turns, ph, 0.22)
-x += loop_noise(d, lambda f: (f > 60) * (f / 200 + 0.3) ** -1.4 * (f < 2600)) * 0.34 * swell(d, 2, 3.3, 0.5)
-for c, g, ph in [(97, 0.20, 0), (98, 0.20, 1), (147, 0.10, 2), (155, 0.10, 0.5), (311, 0.035, 3)]:  # whole turns to the loop, so that they join too
+x = loop_noise(d, lambda f: bell(f, 52, 9) + 0.5 * bell(f, 78, 6)) * 0.55 * swell(d, 3, 0.0, 0.55)
+for c, w, g, turns, ph in [(118, 7, 0.35, 2, 1.0), (176, 6, 0.32, 3, 2.6), (233, 9, 0.34, 5, 0.4), (331, 12, 0.40, 4, 4.0),
+                           (412, 15, 0.50, 3, 5.1), (497, 16, 0.46, 5, 2.0), (623, 22, 0.40, 4, 0.7), (790, 30, 0.26, 7, 3.4), (1040, 42, 0.17, 5, 1.5), (1420, 70, 0.09, 6, 4.4)]:
+    x += loop_noise(d, lambda f: bell(f, c, w)) * g * swell(d, turns, ph, 0.12)
+x += loop_noise(d, lambda f: (f > 60) * (f / 300 + 0.4) ** -1.1 * (f < 3000)) * 0.42 * swell(d, 2, 3.3, 0.5)
+for c, g, ph in [(97, 0.16, 0), (98, 0.16, 1), (147, 0.10, 2), (155, 0.10, 0.5), (311, 0.05, 3), (466, 0.05, 1.7), (493, 0.04, 4)]:  # whole turns to the loop, so that they join too
     x += np.sin(2 * np.pi * round(c * d) / d * t + ph) * g * swell(d, 3 + int(ph), ph, 0.1)
-x = x / np.abs(x).max() * 0.7
-with tempfile.NamedTemporaryFile(suffix=".wav") as f:
-    sf.write(f.name, x.astype(np.float32), SR)
-    subprocess.run(["ffmpeg", "-y", "-v", "error", "-i", f.name, "-ac", "1", "-c:a", "libvorbis", "-q:a", "2", os.path.join(OUT, "void.ogg")], check=True)
-print("void", round(float(np.sqrt((x ** 2).mean())), 3))
+raw("void", x, 0.125)
+
+# The store: the sea come through the ground, a wave every six seconds or so, and the draught in the stair.
+d = 24.0
+wave = lambda ph: swell(d, 4, ph, 0.08) ** 1.5
+x = loop_noise(d, lambda f: (f > 45) * (f < 420) * (f / 90 + 0.6) ** -1.2) * 0.8 * wave(0)
+x += loop_noise(d, lambda f: (f > 200) * (f < 1500) * (f / 400 + 0.6) ** -1.6) * 0.75 * wave(-0.7)
+for c, w, g, turns, ph in [(430, 20, 0.30, 3, 0.4), (560, 24, 0.24, 5, 2.2), (815, 40, 0.13, 4, 4.0)]:
+    x += loop_noise(d, lambda f: bell(f, c, w)) * g * swell(d, turns, ph, 0.1)
+x += loop_noise(d, lambda f: (f > 80) * (f < 2600) * (f / 300 + 0.5) ** -1.2) * 0.22
+raw("cellar", x, 0.085)
+
+# A long way in, the passages find a note, and lose it.
+for i in range(2):
+    d = 5.2 + i; t = T(d); u = t / d
+    f = (196 + 40 * i) * (1 + 0.16 * np.sin(np.pi * u) - 0.13 * u) * (1 + 0.006 * np.sin(2 * np.pi * 4.1 * t) * u) + lp(N(d), 3) * 40
+    p = 2 * np.pi * np.cumsum(f) / SR
+    v = sum(np.sin(p * k + k) * g for k, g in [(1, 0.5), (2, 1.0), (3, 0.8), (4, 0.35), (5, 0.18)])
+    x = bp(v, 260, 1150) + bp(N(d), 330, 900) * 0.55
+    save(f"moan{i + 1}", x * np.sin(np.pi * u ** 0.8) ** 2, 0.42, 2)
 
 # Boots in wet weed: it gives, it squeezes, it lets go.
 for i in range(5):
@@ -129,8 +156,8 @@ for i in range(5):
 # The ground easing itself, a long way in.
 for i in range(2):
     d = 4.2; t = T(d)
-    x = lp(N(d), 110) * np.sin(np.pi * t / d) ** 2 * 2.4 + bp(N(d), 160, 420) * np.sin(np.pi * t / d) ** 4 * 0.8
-    for _ in range(16): put(x, 1.0 + abs(r(0, 2.2)), knock(r(0.05, 0.5)), r(0.03, 0.14))
+    x = lp(N(d), 110) * np.sin(np.pi * t / d) ** 2 * 2.4 + bp(N(d), 160, 900) * np.sin(np.pi * t / d) ** 4 * 1.5
+    for _ in range(16): put(x, 1.0 + abs(r(0, 2.2)), knock(r(0.02, 0.4)), r(0.10, 0.45))
     save(f"settle{i + 1}", x, 0.45, 2)
 # And something soft being drawn along a wall.
 for i in range(2):

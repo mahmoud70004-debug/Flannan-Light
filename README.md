@@ -22,7 +22,7 @@ npm run build
   - `voiceLines.json` every spoken line.
   - `director.ts` what happens and when. Scenes are generators run on game time by `runner.ts`.
   - `handwork.ts` the jobs done with the hand on screen: wiping, winding, the match, the oil, the slate, the horn.
-  - `under.ts` what happens under the store: the casks, the wall, the door, the line where all sound stops, the talk.
+  - `under.ts` what happens under the store: the casks, the wall, the door, the line where the sea can no longer be heard, the talk.
     `belowScript.ts` is what is said down there; `sitter.ts` is who says it.
   - `slate.ts` the salt on the window and the strokes on the slate.
   - `figures.ts`, `props.ts` the people and the things.

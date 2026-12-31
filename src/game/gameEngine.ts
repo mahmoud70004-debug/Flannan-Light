@@ -835,6 +835,7 @@ export class FlannanGameEngine implements Stage {
     this.weather.seaProximity = underground
       ? 0.28
       : THREE.MathUtils.clamp(1.12 - elevAboveSea * 0.032, 0.34, 1.0);
+    this.weather.cellar = underground && !this.deep;
     this.weather.update(delta);
 
     const indoors = underground || this.lighthouse.isIndoors(this.player.eye ?? this.player.position);

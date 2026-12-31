@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 
-const LOOPS = new Set(['sea', 'wind', 'rain', 'crackle', 'gull_loop', 'dread', 'room', 'oars', 'cylinder_noise', 'pen', 'wiping', 'chalk', 'pouring', 'breathing', 'void']);
+const LOOPS = new Set(['sea', 'wind', 'rain', 'crackle', 'gull_loop', 'dread', 'room', 'oars', 'cylinder_noise', 'pen', 'wiping', 'chalk', 'pouring', 'breathing', 'void', 'cellar']);
 
 /** Everything on the island goes through `world`; what is left when that sinks away goes through `below`. `near` is what
  * he hears wherever he is on the stair or under it: his own feet, and the emptiness. */
@@ -369,26 +369,33 @@ export class WeatherSoundController {
   private sea: PlayingSound | null = null;
   private wind: PlayingSound | null = null;
   private rainSnd: PlayingSound | null = null;
+  /** Down the stair and in the store: the same sea, come through the ground. */
+  public cellar = false;
+  private cellarNow = 0;
+  private cellarSnd: PlayingSound | null = null;
   private crashSrc: AudioBufferSourceNode | null = null;
   private crashGain: GainNode | null = null;
   private crashFilter: BiquadFilterNode | null = null;
   private disposed = false;
 
   public async start(): Promise<void> {
-    const [sea, wind, rainSnd, dreadSnd] = await Promise.all([
+    const [sea, wind, rainSnd, dreadSnd, cellarSnd] = await Promise.all([
       AudioEngine.play('sea', -80),
       AudioEngine.play('wind', -80),
       AudioEngine.play('rain', -80),
       AudioEngine.play('dread', -80),
+      AudioEngine.play('cellar', -80),
     ]);
     if (this.disposed) {
       sea?.stop();
       wind?.stop();
       rainSnd?.stop();
       dreadSnd?.stop();
+      cellarSnd?.stop();
       return;
     }
     this.dreadSnd = dreadSnd;
+    this.cellarSnd = cellarSnd;
     this.sea = sea;
     this.wind = wind;
     this.rainSnd = rainSnd;
@@ -439,7 +446,7 @@ export class WeatherSoundController {
   }
 
   public update(delta: number): void {
-    const target = this.underground ? 1 : this.indoors ? 0.42 : 0;
+    const target = this.underground ? 0.72 : this.indoors ? 0.42 : 0;
     const step = delta * 1.5;
     if (this.muffle < target) this.muffle = Math.min(target, this.muffle + step);
     else if (this.muffle > target) this.muffle = Math.max(target, this.muffle - step);
@@ -450,6 +457,9 @@ export class WeatherSoundController {
     this.stormNow += (this.storm - this.stormNow) * (1 - Math.exp(-0.4 * delta));
     this.dreadNow += (this.dread - this.dreadNow) * (1 - Math.exp(-0.7 * delta));
     this.dreadSnd?.setVolumeDb(this.dreadNow < 0.01 ? -80 : linearToDb(this.dreadNow) - 5);
+
+    this.cellarNow += ((this.cellar ? 1 : 0) - this.cellarNow) * (1 - Math.exp(-1.6 * delta));
+    this.cellarSnd?.setVolumeDb(this.cellarNow < 0.01 ? -80 : linearToDb(this.cellarNow) - 9 + this.stormNow * 3 - 9 * this.hushNow);
 
     const m = -18.0 * this.muffle - 46 * this.hushNow;
     const surgeBoost = this.waveCrash * 4.5 * this.seaProximity * (0.3 + this.stormNow);
@@ -474,6 +484,8 @@ export class WeatherSoundController {
     this.rainSnd?.stop();
     this.dreadSnd?.stop();
     this.dreadSnd = null;
+    this.cellarSnd?.stop();
+    this.cellarSnd = null;
     try {
       this.crashSrc?.stop();
     } catch {

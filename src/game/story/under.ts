@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { AudioEngine, type PlayingSound } from '../audio';
+import { ColdAir } from './coldAir';
 import { Below, ArchDoor } from '../tunnel';
 import { FIRST_TALK, NO_MORE, PASSED_BACK, PASSED_BY } from './belowScript';
 import { FLAME_DROP, StormLantern } from '../lantern';
@@ -61,6 +62,7 @@ export class Under {
   private asides = 0;
   private toldEnough = false;
   private busy = false;
+  private readonly air = new ColdAir();
   /** He has shut it behind him, and means to bolt it. */
   private leaving = false;
 
@@ -70,6 +72,7 @@ export class Under {
   ) {
     this.below.hold(this.sitter.root);
     st.lighthouse.group.add(this.stood.group);
+    st.scene.add(this.air.root);
     this.stood.group.position.set(-3.55, -2.98, -8.5);
     this.stood.group.visible = false;
     // Placed at once, though not to be seen: its grain is fixed to it while it sits where it will sit
@@ -330,6 +333,8 @@ export class Under {
     this.hearTheSea(p, dt);
     this.hearTheHollow(p, dt);
     this.drawAir(p);
+    const cold = st.player.lanternShown() && p.y < -1.2 && (Below.contains(p) || st.lighthouse.isUnderground(st.player.position));
+    this.air.update(dt, cold, st.player.camera, st.player.lanternLight, st.player.flame, this.held, st.player.draught);
     const eye = st.player.head.position;
     const lit = st.player.lanternOn() ? st.player.flame : 0;
     if (this.inside) this.sitter.update(dt, eye, lit);
@@ -345,7 +350,7 @@ export class Under {
   /** The sea goes from him in three or four steps, the top of it first. What stays is the emptiness, and himself. */
   private *goUnder(): Scene {
     const st = this.st;
-    AudioEngine.sink(true, 4.2);
+    AudioEngine.sink(true, 6.5);
     AudioEngine.hearBelow(1, 2.5);
     st.depths = 1;
     st.subtitle(null);
@@ -354,7 +359,7 @@ export class Under {
     yield 1.6;
     if (!this.breathing) {
       this.breathing = true;
-      void AudioEngine.play('breathing', -13, undefined, 'below').then((s) => {
+      void AudioEngine.play('breathing', -7, undefined, 'below').then((s) => {
         if (!this.breathing) s?.stop();
         else this.breath = s;
       });
@@ -418,7 +423,7 @@ export class Under {
       return;
     }
     // Close to the one that sits there even this draws back
-    const db = this.inside ? -3.5 - 7 * this.held : past ? lerp(-15, -5, Below.depth(p)) : -32 + 13 * open * by;
+    const db = this.inside ? -4 - 6 * this.held : past ? lerp(-13, -6, Below.depth(p)) : -30 + 13 * open * by;
     this.hollowDb += (db - this.hollowDb) * (1 - Math.exp(-(past ? 1.5 : 3) * dt));
     this.hollow.setVolumeDb(this.hollowDb);
   }
@@ -446,7 +451,7 @@ export class Under {
     const depth = Below.depth(p);
     const near = 1 - clamp((p.x - Below.DOOR_AT.x) / 7.5, 0, 1);
     let db: number;
-    if (past) db = lerp(-1, 9, depth ** 1.2);
+    if (past) db = lerp(-2, 3, depth);
     else if (this.known.found) db = lerp(-13, -3, door.openness) + 3 * near;
     else db = (day >= 3 ? -13 : day === 2 ? -18 : -26) + 9 * near * near + (this.known.casks === 3 ? 4 : 0);
     db += 2.6 * Math.sin(this.st.elapsed * 0.82) * (0.4 + 0.6 * depth);
@@ -460,6 +465,7 @@ export class Under {
   /** Air goes in at that wall. There is no wind in the store, and the flame leans. */
   private drawAir(p: THREE.Vector3): void {
     const a = this.st.player.draught;
+    this.st.lighthouse.store.pull = this.d.day() < 2 ? 0 : this.known.found ? 0.15 + 0.85 * this.below.door.openness : 0.55;
     if (this.inside || p.y > -2.2 || p.z > -5.2 || p.x > 1 || this.d.day() < 2) {
       a.set(0, 0, 0);
       return;
@@ -586,7 +592,7 @@ export class Under {
     const near = there && dist < 7 && p.z < -13.6;
     const want = near ? 1 - smoothstep(dist, 3.6, 7) : 0;
     this.held += (want - this.held) * (1 - Math.exp(-(want > this.held ? 1.4 : 0.35) * dt));
-    this.breath?.setVolumeDb(-13 - 38 * this.held);
+    this.breath?.setVolumeDb(-7 - 42 * this.held);
     if (!there || this.busy || this.st.talk) return;
     if (dist < 3.6) this.wasNear = true;
     if (this.wasNear && dist > 4.6) {
@@ -609,18 +615,20 @@ export class Under {
     if (this.held > 0.2) return;
     this.far -= dt;
     if (this.far <= 0) {
-      this.far = 26 + Math.random() * 34;
+      this.far = 13 + Math.random() * 18;
       const n = 1 + Math.floor(Math.random() * 2);
       const b = Math.random() * Math.PI * 2;
       const from = st.player.position.clone().add(V(Math.sin(b) * 7, 0.6, Math.cos(b) * 7));
-      if (Math.random() < 0.62) void AudioEngine.playAt(`settle${n}`, from, -1, 30, 4, 'below');
-      else void AudioEngine.playAt(`drag${n}`, from, -11, 30, 3, 'below');
+      const what = Math.random();
+      if (what < 0.26) void AudioEngine.playAt(`moan${n}`, from, -3, 40, 5, 'below');
+      else if (what < 0.7) void AudioEngine.playAt(`settle${n}`, from, 0, 30, 5, 'below');
+      else void AudioEngine.playAt(`drag${n}`, from, -5, 30, 4, 'below');
     }
     this.drip -= dt;
     if (this.drip > 0) return;
-    this.drip = 9 + Math.random() * 17;
+    this.drip = 5 + Math.random() * 9;
     const a = Math.random() * Math.PI * 2;
-    void AudioEngine.playAt(`drip${1 + Math.floor(Math.random() * 2)}`, st.player.position.clone().add(V(Math.sin(a) * 9, 1, Math.cos(a) * 9)), -4, 30, 2.5, 'below');
+    void AudioEngine.playAt(`drip${1 + Math.floor(Math.random() * 2)}`, st.player.position.clone().add(V(Math.sin(a) * 9, 1, Math.cos(a) * 9)), 0, 30, 4, 'below');
   }
 
   // ---------------------------------------------------------------- the talking

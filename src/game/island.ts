@@ -238,6 +238,8 @@ export class Island {
       uBeamAt: { value: new THREE.Vector3() },
       uBeamDir: { value: new THREE.Vector2(0, 1) },
       uBeam: { value: 0.0 },
+      uBoat: { value: new THREE.Matrix4() },
+      uBoatOn: { value: 0 },
     };
 
     const mat = new THREE.ShaderMaterial({
@@ -300,6 +302,8 @@ export class Island {
         uniform vec3 uBeamAt;
         uniform vec2 uBeamDir;
         uniform float uBeam;
+        uniform mat4 uBoat;
+        uniform float uBoatOn;
         varying vec3 vWpos;
         varying float vViewDist;
         varying float vCrest;
@@ -332,6 +336,12 @@ export class Island {
         }
 
         void main() {
+          // No water in the boat: what lies inside the lines of its hull is not sea
+          if (uBoatOn > 0.5) {
+            vec3 q = (uBoat * vec4(vWpos, 1.0)).xyz;
+            if (q.z > -2.2 && q.z < 1.68 && abs(q.x) < 0.75 * (1.0 - pow(abs(q.z - 0.2) / 2.5, 2.4))) discard;
+          }
+
           // Multi-scale capillary ripples & analytical surface normal
           float eps = 0.18;
           float hC = waveField(vWpos.xz, uTime);
@@ -588,6 +598,23 @@ export class Island {
   public skySpeed = 1;
   private skyTime = 0;
   private lastTime = 0;
+
+  /** The height of the open sea at a place, as the shader has it a little way off the rocks. */
+  public seaHeight(x: number, z: number, t: number): number {
+    const swell =
+      Math.sin(x * 0.16 + z * 0.13 + t * 1.15) * 0.34 +
+      Math.sin(x * -0.25 + z * 0.21 + t * 1.52) * 0.24 +
+      Math.cos(x * 0.44 - z * 0.35 - t * 2.08) * 0.13 +
+      Math.sin(x * 0.72 - z * 0.58 + t * 2.65) * 0.06;
+    const peaked = Math.pow(Math.max(0, swell * 0.5 + 0.5), 1.45) * 2 - 1;
+    return (swell + (peaked - swell) * 0.42) * 0.72;
+  }
+
+  /** The boat keeps the sea out of itself. Null when there is none. */
+  public setBoat(at: THREE.Matrix4 | null): void {
+    this.seaUniforms.uBoatOn.value = at ? 1 : 0;
+    if (at) (this.seaUniforms.uBoat.value as THREE.Matrix4).copy(at).invert();
+  }
 
   public setSeaFogDensity(density: number): void {
     if (this.seaUniforms) {

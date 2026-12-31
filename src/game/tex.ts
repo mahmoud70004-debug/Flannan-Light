@@ -654,7 +654,16 @@ export const Tex = {
       const mesh = o as THREE.Mesh;
       if (!mesh.isMesh || Array.isArray(mesh.material)) return;
       const to = mesh.material.userData.anchorTo as ((m: THREE.Matrix4) => THREE.Material) | undefined;
-      if (to && !mesh.material.userData.anchored) mesh.material = to(mesh.matrixWorld.clone());
+      if (!to || mesh.material.userData.anchored) return;
+      const was = mesh.material as THREE.MeshStandardMaterial;
+      const now = to(mesh.matrixWorld.clone()) as THREE.MeshStandardMaterial;
+      // Whatever was changed on it since it was made: a boat's hull and a horn are seen from both sides
+      now.side = was.side;
+      now.color.copy(was.color);
+      now.roughness = was.roughness;
+      now.metalness = was.metalness;
+      if (mesh.userData.leaf) now.defines = { ...now.defines, DOOR_LEAF: '' };
+      mesh.material = now;
     });
   },
 };

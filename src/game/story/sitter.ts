@@ -71,6 +71,8 @@ export class Sitter {
   /** How far it has put its head on one side. The scenes set it. */
   public tilt = 0;
   private t = 0;
+  private still = 0;
+  private body: THREE.Mesh | null = null;
 
   constructor() {
     this.root.visible = false;
@@ -84,6 +86,7 @@ export class Sitter {
       const m = find(n) as THREE.Mesh;
       m.material = caveMaterial('hide', tile);
       m.frustumCulled = false;
+      if (n === 'body') this.body = m;
       (n === 'head' ? this.head : this.root).add(m);
     }
     for (const [n, r] of [['eyeL', 0.178], ['eyeR', 0.16]] as const) {
@@ -121,6 +124,12 @@ export class Sitter {
     this.pitch = ease(this.pitch, pitch, 1.2, 0.4);
     this.roll = ease(this.roll, this.tilt, 0.5, 0.12);
     this.head.rotation.set(this.pitch, this.yaw, this.roll, 'YXZ');
+    // It breathes, a good deal slower than he does; and when he is close it does not
+    const near = 1 - THREE.MathUtils.smoothstep(this.root.getWorldPosition(_eye).distanceTo(at), 2.6, 4.2);
+    this.still += (near - this.still) * (1 - Math.exp(-0.7 * dt));
+    const breath = Math.max(0, Math.sin(this.t * 0.62)) ** 1.4 * (1 - this.still);
+    this.body?.scale.set(1 + 0.022 * breath, 1 + 0.012 * breath, 1 + 0.03 * breath);
+    this.head.position.y = 0.022 * breath;
     this.head.updateWorldMatrix(true, false);
 
     const dist = this.head.getWorldPosition(_eye).distanceTo(at);

@@ -37,14 +37,15 @@ export async function loadGrain(url: (path: string) => string): Promise<void> {
 }
 
 /** `tile`: metres to one repeat of the grain (skin and pale stone only). */
-export function caveMaterial(kind: Kind, tile = 0.9, tint = 1): THREE.ShaderMaterial {
+export function caveMaterial(kind: Kind, tile = 0.9, tint = 1, alive?: 'BREATHES' | 'CRAWLS'): THREE.ShaderMaterial {
   return new THREE.ShaderMaterial({
     name: `cave_${kind}`,
     side: kind === 'weed' ? THREE.DoubleSide : THREE.FrontSide,
     vertexColors: kind !== 'water',
-    defines: { [kind.toUpperCase()]: 1 },
+    defines: { [kind.toUpperCase()]: 1, ...(alive ? { [alive]: 1 } : {}) },
     uniforms: { ...caveLight, uScale: { value: 1 / tile }, uTint: { value: tint } },
     vertexShader: /* glsl */ `
+      uniform float uTime;
       varying vec3 vW;
       varying vec3 vP;
       varying vec3 vN;
@@ -65,7 +66,22 @@ export function caveMaterial(kind: Kind, tile = 0.9, tint = 1): THREE.ShaderMate
         vP = position;
         vNo = normal;
         vN = mat3(modelMatrix) * normal;
-        vec4 w = modelMatrix * vec4(position, 1.0);
+        vec3 at = position;
+        #ifdef BREATHES
+          // In, held, and out again, eleven seconds of it, and no two of them together. It has to be watched for
+          float turn = fract(uTime / 11.0 + floor(position.x * 0.4) * 0.37 + floor(position.z * 0.4) * 0.61);
+          float air = smoothstep(0.0, 0.34, turn) * (1.0 - smoothstep(0.46, 0.92, turn));
+          at += normal * air * 0.016;
+        #endif
+        #ifdef CRAWLS
+          // It goes on through the rock, a swelling at a time, and never gets to the end of itself
+          float pass = 0.5 + 0.5 * sin(uTime * 0.75 - dot(position, vec3(2.1, 1.2, 1.7)));
+          at += normal * 0.028 * pass * pass * pass;
+        #endif
+        #ifdef WEED
+          at.xz += 0.009 * vec2(sin(uTime * 1.1 + position.x * 2.3 + position.y * 3.0), sin(uTime * 0.9 + position.z * 2.7 + position.y * 2.0));
+        #endif
+        vec4 w = modelMatrix * vec4(at, 1.0);
         vW = w.xyz;
         gl_Position = projectionMatrix * viewMatrix * w;
       }`,

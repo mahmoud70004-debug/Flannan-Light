@@ -197,8 +197,8 @@ export class Below extends RoomKit {
   private late: THREE.Mesh | null = null;
   private readonly rolling = [false, false, false];
 
-  /** Before the casks are moved, and after. */
-  public static readonly CASK_FROM = [V(-7.03, 0.453, -0.2), V(-7.03, 0.453, 0.5), V(-7.02, 1.36, 0.16)];
+  /** Before the casks are moved, and after. They stand clear of the dry wall, which leans out a little. */
+  public static readonly CASK_FROM = [V(-6.72, 0.453, -0.2), V(-6.72, 0.453, 0.5), V(-6.71, 1.36, 0.16)];
   public static readonly CASK_TO = [V(-3.72, 0.453, -1.86), V(-3.7, 0.453, -1.18), V(-3.74, 0.453, 1.28)];
 
   constructor(collision: CollisionWorld, parent: THREE.Object3D) {
@@ -262,7 +262,8 @@ export class Below extends RoomKit {
 
   private buildFrame(): void {
     const plate = [new THREE.Vector2(0.73, 0), new THREE.Vector2(0.73, 2.51), new THREE.Vector2(-0.73, 2.51), new THREE.Vector2(-0.73, 0)];
-    const g = slab(portal(plate, archPath(ArchDoor.WIDTH / 2, 1.45, 0.9)), 0.34);
+    // Flush with the wall: the same stone laid out in the same world, so the joint does not show
+    const g = slab(portal(plate, archPath(ArchDoor.WIDTH / 2, 1.45, 0.9)), 0.3);
     g.translate(WALL_X - 0.15, TOP_Y, Z0);
     this.raw(g, this._stoneIn, true);
   }
@@ -345,11 +346,14 @@ export class Below extends RoomKit {
     for (let r = 0; r < rows; r++) {
       const h = 0.23 + texHash(r, 5) * 0.09;
       const n = 3 + (r % 2);
-      let z = -0.76;
+      // The ends are ragged, and shallower, so that there is no black edge down the side of it
+      const last = 0.78 + texHash(r, 31) * 0.1;
+      let z = -0.78 - texHash(r, 30) * 0.1;
       for (let i = 0; i < n; i++) {
-        const w = (1.52 / n) * (i < n - 1 ? 0.86 + texHash(r, i) * 0.28 : 9);
-        const zz = Math.min(0.76, z + w);
-        boxes.push({ p: V(0.11 + texHash(i, r) * 0.03, y + h / 2, (z + zz) / 2), s: V(0.2 + texHash(r, i + 9) * 0.04, h - 0.012, zz - z - 0.012), r: (texHash(i + 3, r) - 0.5) * 0.05 });
+        const w = (1.6 / n) * (0.86 + texHash(r, i) * 0.28);
+        const deep = i === 0 || i === n - 1 ? 0.09 + texHash(r, i + 9) * 0.06 : 0.2 + texHash(r, i + 9) * 0.04;
+        const zz = Math.min(last, i < n - 1 ? z + w : last);
+        boxes.push({ p: V(0.01 + deep / 2 + texHash(i, r) * 0.03, y + h / 2, (z + zz) / 2), s: V(deep, h - 0.012, zz - z - 0.012), r: (texHash(i + 3, r) - 0.5) * 0.05 });
         z = zz;
       }
       y += h;
@@ -376,7 +380,7 @@ export class Below extends RoomKit {
       const layer = Math.floor(k / 12);
       const spin = new THREE.Quaternion().setFromEuler(new THREE.Euler(texHash(k, 1) * 0.7, texHash(k, 4) * 6, texHash(k, 6) * 0.7));
       const rest = new THREE.Matrix4().compose(
-        V(-3.0 + (texHash(k, 8) - 0.5) * 0.5, TOP_Y + 0.1 + layer * 0.17, -7.02 + ((j % 6) / 5) * 1.0 + (texHash(k, 3) - 0.5) * 0.12),
+        V(-2.84 + (texHash(k, 8) - 0.5) * 0.2, TOP_Y + 0.1 + layer * 0.17, -7.02 + ((j % 6) / 5) * 1.0 + (texHash(k, 3) - 0.5) * 0.12),
         spin,
         b.s,
       );
@@ -387,7 +391,7 @@ export class Below extends RoomKit {
     const wall = new THREE.Object3D();
     wall.position.set(WALL_X + 0.1, TOP_Y + 1.25, Z0);
     const heap = new THREE.Object3D();
-    heap.position.set(-3.0, TOP_Y + 0.3, -6.5);
+    heap.position.set(-2.84, TOP_Y + 0.3, -6.5);
     this.group.add(wall, heap);
     const box = (id: string, o: THREE.Object3D, h: THREE.Vector3, on: () => boolean) =>
       this.collision.addDynamicBox({
@@ -399,7 +403,7 @@ export class Below extends RoomKit {
           return o.matrixWorld;
         },
       });
-    box('dry_wall', wall, V(0.12, 1.25, 0.76), () => this.pulled < Below.PULLS);
+    box('dry_wall', wall, V(0.12, 1.25, 0.8), () => this.pulled < Below.PULLS);
     box('dry_heap', heap, V(0.34, 0.35, 0.62), () => this.pulled >= Below.PULLS);
     return mesh;
   }
@@ -469,7 +473,7 @@ export class Below extends RoomKit {
     const pale = caveMaterial('hide', 0.85);
     const small = caveMaterial('hide', 0.4);
     const weed = caveMaterial('weed');
-    const made: Record<string, THREE.Material> = { rock: wall, weed, roots: small, faces: small, hands: small, posts: small, late: small, worm: small, boots: small };
+    const made: Record<string, THREE.Material> = { rock: wall, weed, roots: small, faces: caveMaterial('hide', 0.4, 1, 'BREATHES'), hands: small, posts: small, late: small, worm: caveMaterial('hide', 0.4, 1, 'CRAWLS'), boots: small };
     const meshes: THREE.Mesh[] = [];
     scene.traverse((o) => {
       if ((o as THREE.Mesh).isMesh) meshes.push(o as THREE.Mesh);
@@ -611,6 +615,6 @@ export class Below extends RoomKit {
 export function warmBelow(): void {
   AudioEngine.warm([
     ...['stones1', 'stones2', 'stones3', 'cask', 'bolt1', 'bolt2', 'archdoor', 'archshut', 'bail1', 'bail2', 'bail3', 'breathing', 'drip1', 'drip2'],
-    ...['void', 'step_weed1', 'step_weed2', 'step_weed3', 'step_weed4', 'step_weed5', 'settle1', 'settle2', 'drag1', 'drag2'],
+    ...['void', 'step_weed1', 'step_weed2', 'step_weed3', 'step_weed4', 'step_weed5', 'settle1', 'settle2', 'drag1', 'drag2', 'moan1', 'moan2', 'cellar'],
   ]);
 }

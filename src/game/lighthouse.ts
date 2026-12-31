@@ -1594,7 +1594,7 @@ export class Lighthouse extends RoomKit {
   /** Everything here that swings, turns or is dragged about. */
   public loose(): THREE.Object3D[] {
     const doors: Array<THREE.Object3D | undefined> = [this.entranceDoor, this.stairDoor, this.bedroomDoor, this.store.door].map((d) => d.group);
-    return [...doors, ...this.below.loose(), this.chair, this.optic, this.clockworkWheel, this.gateLanternGroup, this.barometerNeedle].filter((o): o is THREE.Object3D => !!o);
+    return [...doors, ...this.below.loose(), ...this.store.loose(), this.chair, this.optic, this.clockworkWheel, this.gateLanternGroup, this.barometerNeedle].filter((o): o is THREE.Object3D => !!o);
   }
 
   public turnLens(rad: number): void {
@@ -2092,13 +2092,15 @@ export class Lighthouse extends RoomKit {
     this.markWindowShadowsDirty(2);
   }
 
+  private gustWait = 12;
+
   public update(delta: number, wind?: WindState): void {
     // Update every door before asking whether one moved: `||` would freeze all but the first.
     const moved = [
       this.entranceDoor.update(delta),
       this.stairDoor.update(delta),
       this.bedroomDoor.update(delta),
-      this.store.update(delta),
+      this.store.update(delta, this.buried),
       this.below.update(delta),
     ];
     if (moved.includes(true)) {
@@ -2110,6 +2112,8 @@ export class Lighthouse extends RoomKit {
       this.stairDoor.openness,
       this.store.door.openness,
     );
+    this.gustWait -= delta;
+    if (wind && this.gustWait <= 0 && wind.gustFactor > 1.75) this.gustWait = this.entranceDoor.push() ? 24 + Math.random() * 40 : 4;
     if (this.windowShadowDirtyFrames > 0) {
       this.windowShadowDirtyFrames -= 1;
       for (const w of this.windowSpotLights) {

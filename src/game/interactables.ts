@@ -27,6 +27,8 @@ export class DoorController {
   /** Set while a scene needs this door left alone. */
   public locked = false;
   public onUsed?: (open: boolean) => void;
+  /** An open leaf that the wind gives a push, now and then. 1 is just pushed. */
+  private pushed = 0;
   private cachedColliderMatrix = new THREE.Matrix4();
   private colliderMatrixDirty = true;
   private doorWidth = 1;
@@ -90,6 +92,7 @@ export class DoorController {
       if (!merged) return;
       const m = new THREE.Mesh(merged, mat);
       m.castShadow = true;
+      m.userData.leaf = true; // it cannot stand in its own light (see lightWalls.ts)
       m.receiveShadow = true;
       this.leafMeshGroup.add(m);
     };
@@ -138,6 +141,7 @@ export class DoorController {
   public setOpen(value: boolean, animate = true): void {
     this.isOpen = value;
     this.colliderMatrixDirty = true;
+    this.pushed = 0;
     if (animate) {
       this.onToggleCaption?.(value);
       this.closeSoundPending = !value;
@@ -153,13 +157,27 @@ export class DoorController {
     }
   }
 
+  /** The wind has hold of it. Only a door that stands open stirs. */
+  public push(): boolean {
+    if (!this.isOpen || this.animT < 1 || this.pushed > 0 || this.locked) return false;
+    this.pushed = 1;
+    void AudioEngine.playAt(`creak${1 + Math.floor(Math.random() * 2)}`, this.worldCentre(), -9, 14);
+    return true;
+  }
+
   public worldCentre(): THREE.Vector3 {
     this.leafMeshGroup.updateWorldMatrix(true, false);
     return new THREE.Vector3(this.doorWidth * 0.5, 0, this.leafZ).applyMatrix4(this.leafMeshGroup.matrixWorld);
   }
 
   public update(delta: number): boolean {
-    if (this.animT >= 1) return false;
+    if (this.animT >= 1) {
+      if (this.pushed <= 0) return false;
+      this.pushed = Math.max(0, this.pushed - delta / 3.4);
+      const u = 1 - this.pushed;
+      this.leafMeshGroup.rotation.y = ((this.currentDeg - Math.sign(this.openAngleDeg) * 9 * Math.sin(u * Math.PI * 2.5) * (1 - u) ** 1.5) * Math.PI) / 180;
+      return true;
+    }
     this.animT = Math.min(1, this.animT + delta / Math.max(this.animDur, 0.01));
     if (this.closeSoundPending && this.animT > 0.82) {
       this.closeSoundPending = false; // the latch lands with the leaf, not with the hand
