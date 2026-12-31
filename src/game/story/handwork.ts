@@ -134,7 +134,7 @@ export class Handwork {
   }
 
   private sfx(name: string, at: THREE.Vector3, db: number): void {
-    void AudioEngine.playAt(name, at, db, 16, 1.6);
+    void AudioEngine.playAt(name, at, db, 16, 1.6, 'near');
   }
 
   private setLoop(name: string, db = -12): void {
@@ -632,7 +632,7 @@ export class Handwork {
         seen = c.taps;
         hit = 0;
         n += 1;
-        this.sfx(sound, world, -3);
+        if (sound) this.sfx(sound, world, -3);
         if (each(n)) break;
         if (st.work) st.work.going = n > 0;
       }

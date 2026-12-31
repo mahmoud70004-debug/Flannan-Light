@@ -30,7 +30,8 @@ npm run build
 - `src/game/caveMaterial.ts` how the rock is lit: by the keeper's lantern and by nothing else.
 - `src/game/sunShadow.ts` draws the sun's shadow again only when something near enough to be seen has moved.
 - `src/components/` the title screen, the HUD, pages and menus.
-- `tools/audio/` scripts that record the voice lines and synthesise the effects.
+- `tools/audio/` scripts that record the voice lines, synthesise the effects, and cut the recorded ones out of their sources (`make_recorded.py`, listed in `docs/SOUNDS.md`).
+- `?snd=1` in the address shows what the sound is doing: its state, how loud, how many are sounding, and whether it had to be started again.
 - `tools/figures/` Martin, the other one and the keeper's hand, sculpted as distance fields and built in Blender. After a change:
   `pip install bpy scikit-image scipy pillow`, then `python tools/figures/build.py stand public/assets/models` (also `row`, `other`, and `hand` with `SIZE=512`).
   It also leaves its textures and a `.blend` in that folder; only the `.glb` files belong in the game.

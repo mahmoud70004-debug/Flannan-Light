@@ -186,9 +186,10 @@ export class DoorController {
       getPrompt: () => (this.isOpen ? 'Close door' : 'Open door'),
       interact: () => {
         if (this.locked) {
-          void AudioEngine.playAt('door_close', this.worldCentre(), -12, 12);
+          void AudioEngine.playAt('door_close', this.worldCentre(), -10, 12, 2.5, 'near');
           return;
         }
+        if (!this.isOpen) void AudioEngine.playAt('door_open', this.worldCentre(), -4, 12, 2.5, 'near');
         this.toggle();
         this.onUsed?.(this.isOpen);
       },
@@ -223,7 +224,7 @@ export class DoorController {
   public push(): boolean {
     if (!this.isOpen || this.animT < 1 || this.pushed > 0 || this.locked) return false;
     this.pushed = 1;
-    void AudioEngine.playAt(`creak${1 + Math.floor(Math.random() * 2)}`, this.worldCentre(), -9, 14);
+    void AudioEngine.playAt(`creak${1 + Math.floor(Math.random() * 2)}`, this.worldCentre(), -6, 14, 2.5, 'near');
     return true;
   }
 
@@ -244,7 +245,7 @@ export class DoorController {
     this.animT = Math.min(1, this.animT + (delta * pace) / Math.max(this.animDur, 0.01));
     if (this.closeSoundPending && this.animT > 0.82) {
       this.closeSoundPending = false; // the latch lands with the leaf, not with the hand
-      void AudioEngine.playAt('door_close', this.worldCentre(), -15, 12);
+      void AudioEngine.playAt('door_close', this.worldCentre(), -4, 12, 2.5, 'near');
     }
     let k: number;
     if (this.isOpen) {

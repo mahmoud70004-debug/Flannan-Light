@@ -1835,7 +1835,7 @@ export class Director {
     for (let i = 0; i < 60; i++) {
       if (this.st.lighthouse.entranceDoor.isOpen) return;
       a += 9.5;
-      this.sfx(`step_gravel${1 + (i % 3)}`, this.W(polar(a, 5.1, 0.1)), 1, 30, 4);
+      this.sfx(`step_gravel${1 + (i % 8)}`, this.W(polar(a, 5.1, 0.1)), 1, 30, 4);
       yield 0.62;
     }
   }
@@ -2044,7 +2044,7 @@ export class Director {
         stepT = 0;
         const l = st.lighthouse.group.worldToLocal(m.root.position.clone());
         const inside = Math.hypot(l.x, l.z) < Lighthouse.R_IN + 0.2;
-        this.sfx(inside ? `step_stone${1 + (i % 3)}` : `step_wood${1 + (i % 2)}`, m.root.position, -9, 24);
+        this.sfx(inside ? `step_stone${1 + (i % 6)}` : `step_wood${1 + (i % 8)}`, m.root.position, -9, 24);
       }
       if (until?.()) break;
       yield 0;
@@ -2469,7 +2469,7 @@ export class Director {
         if (next <= 0) {
           next = 0.52;
           stair += 74;
-          this.sfx(`step_stone${1 + (Math.round(stair) % 3)}`, this.W(polar(Lighthouse.stairAngle(stair), 2.2, Lighthouse.stairY(stair))), 5 + stair / 180, 60, 6);
+          this.sfx(`step_stone${1 + (Math.round(stair) % 6)}`, this.W(polar(Lighthouse.stairAngle(stair), 2.2, Lighthouse.stairY(stair))), 5 + stair / 180, 60, 6);
         }
         st.dread = Math.min(0.45, 0.1 + stair / 2600);
         if (stair >= 1080) {
@@ -2590,7 +2590,7 @@ export class Director {
       stepT += dt;
       if (stepT > 0.56) {
         stepT = 0;
-        this.sfx(i === 0 ? 'step_gravel2' : `step_wood${1 + (i % 2)}`, m.root.position, -8, 26);
+        this.sfx(i === 0 ? 'step_gravel2' : `step_wood${1 + (i % 8)}`, m.root.position, -8, 26);
       }
       const far = this.distTo(m.root.position) > 24 || this.st.lighthouse.isIndoors(st.player.position);
       if (far && i > 1 && !this.seesFigure(m, 50, 30)) break;

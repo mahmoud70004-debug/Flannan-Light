@@ -591,7 +591,8 @@ export class Below extends RoomKit {
 
 export function warmBelow(): void {
   AudioEngine.warm([
-    ...['stones1', 'stones2', 'stones3', 'cask', 'bolt1', 'bolt2', 'archdoor', 'archshut', 'bail1', 'bail2', 'bail3', 'breathing', 'drip1', 'drip2'],
+    ...['stones1', 'stones2', 'stones3', 'stones4', 'stones5', 'rubble', 'cask1', 'cask2', 'bolt1', 'bolt2', 'archdoor', 'archshut', 'bail1', 'bail2', 'bail3', 'breathing', 'drip1', 'drip2', 'drip3', 'drip4'],
     ...['void', 'step_weed1', 'step_weed2', 'step_weed3', 'step_weed4', 'step_weed5', 'settle1', 'settle2', 'drag1', 'drag2', 'moan1', 'moan2', 'cellar'],
+    ...Array.from({ length: 10 }, (_, i) => `step_mud${i + 1}`),
   ]);
 }

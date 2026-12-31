@@ -127,7 +127,7 @@ export class StoreRoom extends RoomKit {
       this.drip = 6 + Math.random() * 11;
       storeLight.uDrop.value.set(-0.1 + Math.random() * 1.9, -8.2 + Math.random() * 2, 0);
       const at = this.group.localToWorld(V(storeLight.uDrop.value.x, STORE.water, storeLight.uDrop.value.y));
-      void AudioEngine.playAt(`drip${1 + Math.floor(Math.random() * 2)}`, at, -2, 20, 2.2);
+      void AudioEngine.playAt(`drip${1 + Math.floor(Math.random() * 4)}`, at, 3, 20, 2.2, 'near');
     }
     return moved;
   }

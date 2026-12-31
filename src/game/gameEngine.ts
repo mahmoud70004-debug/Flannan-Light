@@ -7,7 +7,7 @@ import {
   type AtmospherePreset,
   type TimePresetName,
 } from './atmosphere';
-import { AudioEngine, WeatherSoundController } from './audio';
+import { linearToDb, AudioEngine, WeatherSoundController } from './audio';
 import { caveLight } from './caveMaterial';
 import { SunShadow } from './sunShadow';
 import { StFlannanChapel } from './chapel';
@@ -126,6 +126,10 @@ export interface FrameMarks {
 const NOTHING = new THREE.Color(0x000000);
 const _local = new THREE.Vector3();
 const _mark = new THREE.Vector3();
+
+/** What he can walk on, and how many footfalls there are of each. */
+const STEPS = { wood: 8, stone: 6, gravel: 8, grass: 6, mud: 10, weed: 5 } as const;
+type Ground = keyof typeof STEPS;
 
 export class FlannanGameEngine implements Stage {
   private container: HTMLElement;
@@ -383,18 +387,13 @@ export class FlannanGameEngine implements Stage {
       'sea',
       'wind',
       'rain',
-      'step_gravel1',
-      'step_gravel2',
-      'step_gravel3',
-      'step_wood1',
-      'step_wood2',
-      'step_stone1',
-      'step_stone2',
-      'step_stone3',
+      ...Object.entries(STEPS).flatMap(([k, n]) => (k === 'mud' ? [] : Array.from({ length: n }, (_, i) => `step_${k}${i + 1}`))),
       'step_bare1',
       'step_bare2',
       'step_bare3',
       'door_close',
+      'door_open',
+      'oars',
       'rag',
       'glass1',
       'glass2',
@@ -870,6 +869,7 @@ export class FlannanGameEngine implements Stage {
       else this.ambient.color.copy(this.air.ambient);
     }
     this.weather.dread = this.dread;
+    AudioEngine.walls(deep ? 0.75 : underground ? 0.5 : indoors ? 0.16 : 0);
 
     const windState = this.wind.update(delta);
     this.player.physicsEnabled = this.controls === 'free' && !this.player.eye && delta > 0;
@@ -956,26 +956,41 @@ export class FlannanGameEngine implements Stage {
     }
   };
 
-  private lastWeed = 0;
+  private readonly lastStep: Partial<Record<Ground, number>> = {};
+
+  /** One footfall on `ground`, never the same one twice running, nor ever at quite the same pitch. */
+  private tread(ground: Ground, db: number): void {
+    const of = STEPS[ground];
+    let n = 1 + Math.floor(Math.random() * (of - 1));
+    if (n >= (this.lastStep[ground] ?? 0)) n += 1;
+    this.lastStep[ground] = n;
+    void AudioEngine.playAt(`step_${ground}${n}`, this.player.position, db - Math.random() * 2.5, 8, 2.5, 'near', 0.93 + Math.random() * 0.12);
+  }
+
   private footstep(): void {
     const l = this.lighthouse.group.worldToLocal(_local.copy(this.player.position));
     if (Below.contains(l)) {
-      // The weed has come some way up the stair
-      const weed = Below.beyond(l) ? 1 : THREE.MathUtils.smoothstep(Below.depth(l), 0.45, 1);
-      let n = 1 + Math.floor(Math.random() * 4);
-      if (n >= this.lastWeed) n += 1; // never the same one twice running
-      this.lastWeed = n;
-      if (weed > 0.02) void AudioEngine.playAt(`step_weed${n}`, this.player.position, -5 + 20 * Math.log10(weed) + Math.random() * 2, 8, 2.5, 'near');
-      if (weed < 1) void AudioEngine.playAt(`step_stone${1 + Math.floor(Math.random() * 3)}`, this.player.position, -10 - 6 * weed, 8);
+      // The wet earth has come some way up the stair, and something grows in it
+      const earth = Below.beyond(l) ? 1 : THREE.MathUtils.smoothstep(Below.depth(l), 0.45, 1);
+      if (earth > 0.05) {
+        this.tread('mud', -3 + linearToDb(earth));
+        this.tread('weed', -15 + linearToDb(earth));
+      }
+      if (earth < 0.95) this.tread('stone', -6 + linearToDb(1 - 0.8 * earth));
+      return;
+    }
+    if (this.lighthouse.isUnderground(this.player.position)) {
+      const place = storePlace(l.x, l.z);
+      this.tread(place === 'front' ? 'wood' : 'stone', -5);
+      if (place === 'vault' && l.x < -2.6) this.tread('mud', -14); // it comes in under that wall
       return;
     }
     const r = Math.hypot(l.x, l.z);
-    let kind: 'stone' | 'wood' | 'gravel' = 'gravel';
-    if (l.y > Lighthouse.TOP_Y - 0.6 || (r < Lighthouse.R_IN + 0.3 && l.y > -0.5)) kind = 'stone';
-    else if (this.indoors) kind = l.z < -2.6 && l.x < 1.5 && l.y > -0.5 ? 'wood' : l.y < -0.3 && storePlace(l.x, l.z) === 'front' ? 'wood' : 'stone';
-    else if (this.island.onWalk(this.player.position)) kind = 'wood';
-    const n = 1 + Math.floor(Math.random() * (kind === 'wood' ? 2 : 3));
-    void AudioEngine.playAt(`step_${kind}${n}`, this.player.position, kind === 'stone' ? -13 : -11, 8);
+    if (l.y > Lighthouse.TOP_Y - 0.6 || (r < Lighthouse.R_IN + 0.3 && l.y > -0.5)) this.tread('stone', -7);
+    else if (this.indoors) this.tread(l.z < -2.6 && l.x < 1.5 && l.y > -0.5 ? 'wood' : 'stone', -7);
+    else if (this.island.onWalk(this.player.position)) this.tread('wood', -4);
+    else if (this.player.floorNormalY > 0.9 && this.player.position.y > this.island.topHeight() - 2) this.tread('grass', -3);
+    else this.tread('gravel', -4);
   }
 
   private emitMarks(): void {

@@ -15,7 +15,10 @@ def env(t, a, d): return np.minimum(1, t / a) * np.exp(-np.maximum(0, t - a) / d
 def put(dst, at, x, g=1.0):
     i = int(at * SR); n = min(len(x), len(dst) - i)
     if n > 0: dst[i:i + n] += x[:n] * g
+RECORDED = ('void', 'sea', 'cellar', 'wind', 'rain', 'oars', 'archdoor', 'archshut', 'door_close', 'crackle')  # now from make_recorded.py
+RECORDED_SETS = ('stones', 'cask', 'bolt', 'creak', 'drip', 'step_wood', 'step_stone', 'step_gravel')
 def save(name, x, peak, q=3):
+    if name in RECORDED or name.startswith(RECORDED_SETS): return
     x = x / max(np.abs(x).max(), 1e-9) * peak
     x[-200:] *= np.linspace(1, 0, 200)
     with tempfile.NamedTemporaryFile(suffix=".wav") as f:

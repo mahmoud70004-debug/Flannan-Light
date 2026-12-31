@@ -1,9 +1,9 @@
 import * as THREE from 'three';
 
-const LOOPS = new Set(['sea', 'wind', 'rain', 'crackle', 'gull_loop', 'dread', 'room', 'oars', 'cylinder_noise', 'pen', 'wiping', 'chalk', 'pouring', 'breathing', 'void', 'cellar']);
+const LOOPS = new Set(['sea', 'wind', 'rain', 'gull_loop', 'dread', 'room', 'oars', 'cylinder_noise', 'pen', 'wiping', 'chalk', 'pouring', 'breathing', 'void', 'cellar']);
 
 /** Everything on the island goes through `world`; what is left when that sinks away goes through `below`. `near` is what
- * he hears wherever he is on the stair or under it: his own feet, and the emptiness. */
+ * he hears wherever he is on the stair or under it: his own feet, what his hands move, and the emptiness. */
 export type Bus = 'world' | 'below' | 'near';
 
 export function dbToGain(db: number): number {
@@ -15,18 +15,6 @@ export function linearToDb(lin: number): number {
   return 20 * Math.log10(Math.max(lin, 0.0001));
 }
 
-function makeDistortionCurve(drive: number): Float32Array<ArrayBuffer> {
-  const n = 256;
-  const buf = new ArrayBuffer(n * 4);
-  const curve = new Float32Array(buf);
-  const k = drive * 20;
-  for (let i = 0; i < n; i++) {
-    const x = (i * 2) / n - 1;
-    curve[i] = k === 0 ? x : ((1 + k) * x) / (1 + k * Math.abs(x));
-  }
-  return curve;
-}
-
 export interface PlayingSound {
   /** Stops the sound, fading over `fadeSec` when given. */
   stop: (fadeSec?: number) => void;
@@ -34,22 +22,76 @@ export interface PlayingSound {
   /** Glides to a level instead of jumping. */
   fadeTo: (db: number, seconds: number) => void;
   setPosition?: (pos: THREE.Vector3) => void;
-  onEnded?: (cb: () => void) => void;
 }
 
+/** One thing that is sounding. It outlives the speaker it sounds through: when that has to be built anew, a loop goes on. */
+interface Voice {
+  name: string;
+  buf: AudioBuffer;
+  bus: Bus;
+  loop: boolean;
+  db: number;
+  at?: { x: number; y: number; z: number; ref: number; max: number };
+  onEnded?: () => void;
+  rate?: number;
+  done: boolean;
+  src?: AudioBufferSourceNode;
+  gain?: GainNode;
+  pan?: PannerNode;
+}
+
+/** Everything between the voices and the loudspeaker. Thrown away whole, and made again, if any of it stops working. */
+interface Chain {
+  ctx: AudioContext;
+  into: Record<Bus, AudioNode>;
+  film: BiquadFilterNode;
+  world: GainNode;
+  below: GainNode;
+  room: GainNode;
+  master: GainNode;
+  meter: AnalyserNode;
+}
+
+const FILM_HZ = 7000;
+const SUNK_HZ = 160;
+/** Below this the meter reads nothing at all, not merely something quiet. */
+const NOTHING = 1e-6;
+const MOST_AT_ONCE = 28;
+
 class SoundEngine {
-  private ctx: AudioContext | null = null;
-  private masterGain: GainNode | null = null;
-  private filmLowPass: BiquadFilterNode | null = null;
-  private worldGain: GainNode | null = null;
-  private belowGain: GainNode | null = null;
-  private nearGain: GainNode | null = null;
+  private chain: Chain | null = null;
   private sunk = false;
+  private belowLevel = 0;
+  private roomLevel = 0;
   private buffers = new Map<string, AudioBuffer>();
   private loading = new Map<string, Promise<AudioBuffer | null>>();
-  private crackleSrc: AudioBufferSourceNode | null = null;
-  private activeLoops = new Set<AudioBufferSourceNode>();
+  private voices = new Set<Voice>();
   private mutedFlag = false;
+  /** False while the game is paused or the page is hidden: then silence is what is wanted. */
+  private wanted = true;
+  private watch = 0;
+  private lastTime = -1;
+  private stuck = 0;
+  private dumb = 0;
+  private notRunning = 0;
+  private broken = false;
+  private builtAt = -1e9;
+  private samples = new Float32Array(1024);
+  /** How often the speaker has had to be built again, and why the last time. */
+  public rebuilt = 0;
+  public why = '';
+  public peak = 0;
+
+  constructor() {
+    // A telephone lets a page sound only from inside a touch, and may take that away again at any time
+    for (const e of ['pointerup', 'touchend', 'click', 'keydown'] as const) {
+      globalThis.document?.addEventListener(e, () => this.touched(), { capture: true, passive: true });
+    }
+  }
+
+  private get ctx(): AudioContext | null {
+    return this.chain?.ctx ?? null;
+  }
 
   /** Muting turns the output down; the loops keep running, so unmuting brings the whole island back. */
   public get muted(): boolean {
@@ -58,129 +100,207 @@ class SoundEngine {
 
   public set muted(value: boolean) {
     this.mutedFlag = value;
-    if (this.ctx && this.masterGain) {
-      const g = this.masterGain.gain;
-      g.cancelScheduledValues(this.ctx.currentTime);
-      g.setTargetAtTime(value ? 0 : 1, this.ctx.currentTime, 0.04);
-    }
+    if (this.chain) this.glide(this.chain.master.gain, value ? 0 : 1, 0.04);
   }
 
   /** Silences everything while the page is hidden or the phone is locked. */
   public suspend(): void {
-    if (this.ctx?.state === 'running') void this.ctx.suspend();
+    this.wanted = false;
+    void this.ctx?.suspend().catch(() => undefined);
   }
 
   public resume(): void {
-    if (this.ctx?.state === 'suspended') void this.ctx.resume();
+    this.wanted = true;
+    this.wake();
+  }
+
+  /** Anything but running (a call, another program, a lost loudspeaker) is asked to run again. */
+  private wake(): void {
+    if (this.ctx && this.wanted && this.ctx.state !== 'running') void this.ctx.resume().catch(() => undefined);
+  }
+
+  private touched(): void {
+    if (!this.chain || !this.wanted) return;
+    if (this.notRunning > 3 || this.ctx?.state === 'closed') this.rebuild('would not run');
+    this.wake();
   }
 
   public unlock(): void {
-    if (!this.ctx) {
-      const AC = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-      if (!AC) return;
-      this.ctx = new AC();
-      this.masterGain = this.ctx.createGain();
-      this.masterGain.gain.value = this.mutedFlag ? 0 : 1;
-
-      const shaper = this.ctx.createWaveShaper();
-      shaper.curve = makeDistortionCurve(0.05);
-      shaper.oversample = '2x';
-
-      this.filmLowPass = this.ctx.createBiquadFilter();
-      this.filmLowPass.type = 'lowpass';
-      this.filmLowPass.frequency.value = 3800;
-      this.filmLowPass.Q.value = 0.7;
-
-      this.filmLowPass.connect(shaper);
-      this.worldGain = this.ctx.createGain();
-      this.worldGain.gain.value = this.sunk ? 0 : 1;
-      shaper.connect(this.worldGain);
-      this.worldGain.connect(this.masterGain);
-      this.masterGain.connect(this.ctx.destination);
-      this.buildBelow(this.ctx, this.masterGain);
+    if (!this.chain) {
+      this.chain = this.build();
+      if (!this.chain) return;
+      if (!this.watch) this.watch = window.setInterval(() => this.look(), 500);
+      if (new URLSearchParams(window.location.search).get('snd') === '1') this.showReport();
     }
-    if (this.ctx.state === 'suspended') {
-      void this.ctx.resume();
-    }
-    void this.startCrackle();
+    this.wake();
   }
 
-  /** Below there is no film over the sound, only the rock: what is heard is close, and a little of it comes back. */
-  private buildBelow(ctx: AudioContext, out: AudioNode): void {
-    this.belowGain = ctx.createGain();
-    this.belowGain.gain.value = 0;
-    const len = Math.floor(ctx.sampleRate * 1.5);
-    const ir = ctx.createBuffer(2, len, ctx.sampleRate);
-    for (let c = 0; c < 2; c++) {
-      const d = ir.getChannelData(c);
-      let low = 0;
-      for (let i = 0; i < len; i++) {
-        const t = i / ctx.sampleRate;
-        low += ((Math.random() * 2 - 1) - low) * (0.32 - 0.2 * Math.min(1, t));
-        d[i] = t < 0.012 ? 0 : low * Math.exp(-t / 0.33);
-      }
+  private build(): Chain | null {
+    const AC = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+    if (!AC) return null;
+    // A longer breath on a telephone, so that a frame that comes late does not tear the sound
+    const phone = window.matchMedia?.('(pointer: coarse)').matches;
+    const ctx = new AC({ latencyHint: phone ? 0.09 : 'interactive' });
+    ctx.addEventListener('error', () => {
+      if (this.ctx === ctx) this.broken = true;
+    });
+    const gain = (v: number): GainNode => {
+      const g = ctx.createGain();
+      g.gain.value = v;
+      return g;
+    };
+    const master = gain(this.mutedFlag ? 0 : 1);
+    master.connect(ctx.destination);
+    // Nothing is ever allowed to strike the end of the scale: that is what buzzes in a small loudspeaker
+    const hold = ctx.createDynamicsCompressor();
+    hold.threshold.value = -12;
+    hold.knee.value = 10;
+    hold.ratio.value = 8;
+    hold.attack.value = 0.004;
+    hold.release.value = 0.22;
+    const trim = gain(0.8); // the compressor makes up for what it takes, and a little over
+    const top = ctx.createWaveShaper();
+    const curve = new Float32Array(new ArrayBuffer(2049 * 4));
+    for (let i = 0; i < 2049; i++) {
+      const x = i / 1024 - 1;
+      const a = Math.abs(x);
+      curve[i] = Math.sign(x) * (a < 0.7 ? a : 0.7 + 0.25 * Math.tanh((a - 0.7) / 0.25));
     }
-    const cave = ctx.createConvolver();
-    cave.buffer = ir;
-    const back = ctx.createGain();
-    back.gain.value = 0.5;
-    this.nearGain = ctx.createGain();
-    for (const g of [this.belowGain, this.nearGain]) {
-      g.connect(out);
-      g.connect(cave);
+    top.curve = curve;
+    hold.connect(trim);
+    trim.connect(top);
+    top.connect(master);
+    const meter = ctx.createAnalyser();
+    meter.fftSize = 1024;
+    top.connect(meter);
+    const deep = ctx.createBiquadFilter();
+    deep.type = 'highpass';
+    deep.frequency.value = 42;
+    deep.Q.value = 0.5;
+    deep.connect(hold);
+
+    const film = ctx.createBiquadFilter();
+    film.type = 'lowpass';
+    film.frequency.value = this.sunk ? SUNK_HZ : FILM_HZ;
+    film.Q.value = 0.5;
+    const world = gain(this.sunk ? 0 : 1);
+    const open = gain(1.5);
+    open.connect(film);
+    film.connect(world);
+    world.connect(deep);
+
+    const below = gain(this.belowLevel);
+    const near = gain(1);
+    const room = gain(this.roomLevel);
+    const walls = ctx.createConvolver();
+    walls.buffer = this.stone(ctx);
+    below.connect(deep);
+    near.connect(deep);
+    below.connect(room);
+    near.connect(room);
+    room.connect(walls);
+    walls.connect(deep);
+    this.builtAt = performance.now();
+    this.lastTime = -1;
+    this.stuck = this.dumb = this.notRunning = 0;
+    this.broken = false;
+    return { ctx, into: { world: open, below, near }, film, world, below, room, master, meter };
+  }
+
+  /** What stone gives back of a sound made between it. */
+  private stone(ctx: AudioContext): AudioBuffer {
+    const len = Math.floor(ctx.sampleRate * 1.1);
+    const ir = ctx.createBuffer(1, len, ctx.sampleRate);
+    const d = ir.getChannelData(0);
+    let low = 0;
+    for (let i = 0; i < len; i++) {
+      const t = i / ctx.sampleRate;
+      low += (Math.random() * 2 - 1 - low) * (0.42 - 0.3 * Math.min(1, t * 1.3));
+      d[i] = t < 0.009 ? 0 : low * Math.exp(-t / 0.27) * Math.min(1, (1.1 - t) * 8);
     }
-    cave.connect(back);
-    back.connect(out);
+    return ir;
+  }
+
+  /** Twice a second: is anything coming out that ought to? The state alone does not tell. */
+  private look(): void {
+    const c = this.chain;
+    if (!c || !this.wanted || document.hidden) {
+      this.lastTime = -1;
+      return;
+    }
+    if (c.ctx.state !== 'running') {
+      this.notRunning += 1;
+      this.lastTime = -1;
+      this.wake();
+      return;
+    }
+    this.notRunning = 0;
+    const t = c.ctx.currentTime;
+    this.stuck = t === this.lastTime ? this.stuck + 1 : 0;
+    this.lastTime = t;
+    c.meter.getFloatTimeDomainData(this.samples);
+    let peak = 0;
+    let sick = false;
+    for (const v of this.samples) {
+      if (!Number.isFinite(v)) sick = true;
+      else peak = Math.max(peak, Math.abs(v));
+    }
+    this.peak = peak;
+    this.dumb = peak < NOTHING && this.shouldBeHeard() ? this.dumb + 1 : 0;
+    const why = this.broken ? 'lost' : sick ? 'not a number' : this.stuck >= 3 ? 'clock stopped' : this.dumb >= 4 ? 'dumb' : '';
+    if (why && performance.now() - this.builtAt > 4000) this.rebuild(why);
+  }
+
+  private shouldBeHeard(): boolean {
+    for (const v of this.voices) {
+      if (!v.loop || v.at || v.db < -45) continue;
+      if (v.bus === 'near' || (v.bus === 'world' && !this.sunk) || (v.bus === 'below' && this.belowLevel > 0.1)) return true;
+    }
+    return false;
+  }
+
+  private rebuild(why: string): void {
+    const old = this.chain;
+    this.rebuilt += 1;
+    this.why = why;
+    this.chain = this.build();
+    void old?.ctx.close().catch(() => undefined);
+    for (const v of [...this.voices]) {
+      if (v.src) v.src.onended = null;
+      if (v.loop) this.sound(v);
+      else this.finish(v);
+    }
+    this.wake();
+  }
+
+  private glide(p: AudioParam, to: number, tau: number): void {
+    if (!this.ctx) return;
+    p.cancelScheduledValues(this.ctx.currentTime);
+    p.setTargetAtTime(to, this.ctx.currentTime, tau);
   }
 
   /** Lets the whole island sink away under stone over `seconds`, the high sounds first, or gives it back. */
   public sink(down: boolean, seconds: number): void {
     this.sunk = down;
-    if (!this.ctx || !this.worldGain || !this.belowGain || !this.filmLowPass) return;
-    const now = this.ctx.currentTime;
     const tau = Math.max(0.008, seconds / 3);
-    const w = this.worldGain.gain;
-    w.cancelScheduledValues(now);
-    w.setTargetAtTime(down ? 0 : 1, now, tau);
-    const f = this.filmLowPass.frequency;
-    f.cancelScheduledValues(now);
-    f.setTargetAtTime(down ? 160 : 3800, now, down ? tau * 0.55 : tau * 0.8);
+    if (this.chain) {
+      this.glide(this.chain.world.gain, down ? 0 : 1, tau);
+      this.glide(this.chain.film.frequency, down ? SUNK_HZ : FILM_HZ, down ? tau * 0.55 : tau * 0.8);
+    }
     if (!down) this.hearBelow(0, Math.min(seconds, 0.8));
   }
 
   /** How much of what is down there he can hear. */
   public hearBelow(level: number, seconds: number): void {
-    if (!this.ctx || !this.belowGain) return;
-    const g = this.belowGain.gain;
-    g.cancelScheduledValues(this.ctx.currentTime);
-    g.setTargetAtTime(level, this.ctx.currentTime, Math.max(seconds, 0.01) / 3);
+    this.belowLevel = level;
+    if (this.chain) this.glide(this.chain.below.gain, level, Math.max(seconds, 0.01) / 3);
   }
 
-  private bus(name: Bus): AudioNode | null {
-    return name === 'below' ? this.belowGain : name === 'near' ? this.nearGain : this.filmLowPass;
-  }
-
-  public getContext(): AudioContext | null {
-    return this.ctx;
-  }
-
-  public getOutputNode(): AudioNode | null {
-    return this.filmLowPass;
-  }
-
-  private async startCrackle(): Promise<void> {
-    if (this.crackleSrc || !this.ctx || !this.masterGain) return;
-    const buf = await this.load('crackle');
-    if (!buf || !this.ctx || !this.worldGain || this.crackleSrc) return;
-    const src = this.ctx.createBufferSource();
-    src.buffer = buf;
-    src.loop = true;
-    const g = this.ctx.createGain();
-    g.gain.value = dbToGain(-26);
-    src.connect(g);
-    g.connect(this.worldGain);
-    src.start();
-    this.crackleSrc = src;
+  /** How much the walls about him give back: 0 under the sky. */
+  public walls(level: number): void {
+    if (Math.abs(level - this.roomLevel) < 0.02) return;
+    this.roomLevel = level;
+    if (this.chain) this.glide(this.chain.room.gain, level, 0.25);
   }
 
   public async load(name: string): Promise<AudioBuffer | null> {
@@ -188,7 +308,6 @@ class SoundEngine {
     if (this.loading.has(name)) return this.loading.get(name)!;
     if (!this.ctx) this.unlock();
     if (!this.ctx) return null;
-    const ctx = this.ctx;
     const p = (async () => {
       try {
         const base = import.meta.env.BASE_URL.endsWith('/')
@@ -197,12 +316,13 @@ class SoundEngine {
         const res = await fetch(`${base}assets/audio/${name}.ogg`);
         if (!res.ok) throw new Error(`${name}: ${res.status}`);
         const arr = await res.arrayBuffer();
-        const decoded = await ctx.decodeAudioData(arr);
+        const decoded = await this.ctx!.decodeAudioData(arr);
         this.buffers.set(name, decoded);
         return decoded;
       } catch {
-        this.loading.delete(name); // let the next call try again
         return null;
+      } finally {
+        this.loading.delete(name); // after a failure the next call tries again
       }
     })();
     this.loading.set(name, p);
@@ -217,6 +337,7 @@ class SoundEngine {
 
   public updateListener(pos: THREE.Vector3, forward: THREE.Vector3, up: THREE.Vector3): void {
     if (!this.ctx) return;
+    if (!Number.isFinite(pos.x + pos.y + pos.z + forward.x + forward.y + forward.z + up.x + up.y + up.z)) return;
     const l = this.ctx.listener;
     if (l.positionX) {
       l.positionX.value = pos.x;
@@ -237,29 +358,11 @@ class SoundEngine {
   public async play(name: string, volumeDb = 0, onEnded?: () => void, bus: Bus = 'world'): Promise<PlayingSound | null> {
     this.unlock();
     const buf = await this.load(name);
-    const out = this.bus(bus);
-    if (!buf || !this.ctx || !out) {
+    if (!buf || !this.chain) {
       onEnded?.();
       return null;
     }
-    const src = this.ctx.createBufferSource();
-    src.buffer = buf;
-    src.loop = LOOPS.has(name);
-    const g = this.ctx.createGain();
-    g.gain.value = dbToGain(volumeDb);
-    src.connect(g);
-    g.connect(out);
-    let stopped = false;
-    src.onended = () => {
-      this.activeLoops.delete(src);
-      if (!stopped) onEnded?.();
-    };
-    if (src.loop) this.activeLoops.add(src);
-    src.start();
-    return this.handle(src, g, () => {
-      stopped = true;
-      this.activeLoops.delete(src);
-    });
+    return this.begin({ name, buf, bus, loop: LOOPS.has(name), db: volumeDb, onEnded, done: false });
   }
 
   public async playAt(
@@ -269,81 +372,129 @@ class SoundEngine {
     maxDist = 14.0,
     refDist = 2.5,
     bus: Bus = 'world',
+    rate = 1,
   ): Promise<PlayingSound | null> {
+    const at = { x: pos.x, y: pos.y, z: pos.z, ref: refDist, max: maxDist };
     this.unlock();
     const buf = await this.load(name);
-    const out = this.bus(bus);
-    if (!buf || !this.ctx || !out) return null;
-    const src = this.ctx.createBufferSource();
-    src.buffer = buf;
-    src.loop = LOOPS.has(name);
-    const g = this.ctx.createGain();
-    g.gain.value = dbToGain(volumeDb);
+    if (!buf || !this.chain) return null;
+    return this.begin({ name, buf, bus, loop: LOOPS.has(name), db: volumeDb, at, rate, done: false });
+  }
 
-    const panner = this.ctx.createPanner();
-    // His own feet and hands need no working out of where they are, and that working out is dear on a telephone
-    panner.panningModel = name.startsWith('step_') || name.startsWith('bail') ? 'equalpower' : 'HRTF';
-    panner.distanceModel = 'inverse';
-    panner.refDistance = refDist;
-    panner.maxDistance = maxDist;
-    panner.rolloffFactor = 1.0;
-    panner.positionX.value = pos.x;
-    panner.positionY.value = pos.y;
-    panner.positionZ.value = pos.z;
+  /** How many of each are sounding now. */
+  public sounding(): Record<string, number> {
+    const n: Record<string, number> = {};
+    for (const v of this.voices) n[v.name] = (n[v.name] ?? 0) + 1;
+    return n;
+  }
 
-    src.connect(g);
-    g.connect(panner);
-    panner.connect(out);
-    if (src.loop) {
-      this.activeLoops.add(src);
-      src.onended = () => this.activeLoops.delete(src);
+  private begin(v: Voice): PlayingSound | null {
+    if (!v.loop && this.voices.size >= MOST_AT_ONCE) {
+      const oldest = [...this.voices].find((o) => !o.loop && !o.onEnded);
+      if (oldest) this.finish(oldest);
     }
-    src.start();
+    this.voices.add(v);
+    this.sound(v);
     return {
-      ...this.handle(src, g, () => this.activeLoops.delete(src)),
+      stop: (fadeSec = 0) => {
+        if (v.done) return;
+        v.onEnded = undefined;
+        if (fadeSec <= 0 || !this.ctx || !v.gain || !v.src) return this.finish(v);
+        v.loop = false; // on its way out, and not to be brought back
+        this.glide(v.gain.gain, 0, fadeSec / 4);
+        try {
+          v.src.stop(this.ctx.currentTime + fadeSec * 1.3);
+        } catch {
+          this.finish(v);
+        }
+      },
+      setVolumeDb: (db: number) => this.level(v, db, 0.06),
+      fadeTo: (db: number, seconds: number) => this.level(v, db, Math.max(seconds, 0.01) / 3),
       setPosition: (p: THREE.Vector3) => {
-        panner.positionX.value = p.x;
-        panner.positionY.value = p.y;
-        panner.positionZ.value = p.z;
+        if (!v.at || !Number.isFinite(p.x + p.y + p.z)) return;
+        v.at.x = p.x;
+        v.at.y = p.y;
+        v.at.z = p.z;
+        if (v.pan) this.place(v.pan, v.at);
       },
     };
   }
 
-  private handle(src: AudioBufferSourceNode, g: GainNode, onStop: () => void): PlayingSound {
-    const ctx = this.ctx!;
-    return {
-      stop: (fadeSec = 0) => {
-        onStop();
-        try {
-          if (fadeSec > 0) {
-            g.gain.setTargetAtTime(0, ctx.currentTime, fadeSec / 4);
-            src.stop(ctx.currentTime + fadeSec * 1.3);
-          } else {
-            src.stop();
-          }
-        } catch {
-          // already stopped
-        }
-      },
-      setVolumeDb: (db: number) => {
-        g.gain.value = dbToGain(db);
-      },
-      fadeTo: (db: number, seconds: number) => {
-        g.gain.cancelScheduledValues(ctx.currentTime);
-        g.gain.setTargetAtTime(dbToGain(db), ctx.currentTime, Math.max(seconds, 0.01) / 3);
-      },
-    };
+  private level(v: Voice, db: number, tau: number): void {
+    if (v.done || !Number.isFinite(db) || Math.abs(db - v.db) < 0.1) return;
+    v.db = db;
+    if (v.gain) this.glide(v.gain.gain, dbToGain(db), tau); // a level that jumps once a frame is itself a buzz
+  }
+
+  private place(pan: PannerNode, at: { x: number; y: number; z: number }): void {
+    pan.positionX.value = at.x;
+    pan.positionY.value = at.y;
+    pan.positionZ.value = at.z;
+  }
+
+  private sound(v: Voice): void {
+    const c = this.chain;
+    if (!c) return;
+    const src = c.ctx.createBufferSource();
+    src.buffer = v.buf;
+    src.loop = v.loop;
+    if (v.rate) src.playbackRate.value = v.rate;
+    const g = c.ctx.createGain();
+    g.gain.value = dbToGain(v.db);
+    src.connect(g);
+    v.src = src;
+    v.gain = g;
+    v.pan = undefined;
+    if (v.at) {
+      const pan = c.ctx.createPanner();
+      pan.panningModel = 'equalpower'; // the other kind costs a telephone more than all the rest together
+      pan.distanceModel = 'inverse';
+      pan.refDistance = v.at.ref;
+      pan.maxDistance = v.at.max;
+      pan.rolloffFactor = 1;
+      this.place(pan, v.at);
+      g.connect(pan);
+      pan.connect(c.into[v.bus]);
+      v.pan = pan;
+    } else g.connect(c.into[v.bus]);
+    src.onended = () => this.finish(v);
+    src.start();
+  }
+
+  /** Takes it out of the works altogether: what has been heard must not go on being worked out. */
+  private finish(v: Voice): void {
+    if (v.done) return;
+    v.done = true;
+    this.voices.delete(v);
+    if (v.src) {
+      v.src.onended = null;
+      try {
+        v.src.stop();
+      } catch {
+        // not begun, or over
+      }
+      v.src.disconnect();
+    }
+    v.gain?.disconnect();
+    v.pan?.disconnect();
+    v.onEnded?.();
   }
 
   public stopAllLoops(): void {
-    for (const src of this.activeLoops) {
-      try {
-        src.stop();
-      } catch {
-        // ignore
-      }
-    }
-    this.activeLoops.clear();
+    for (const v of [...this.voices]) if (v.loop) this.finish(v);
+  }
+
+  private showReport(): void {
+    const line = document.createElement('div');
+    line.style.cssText = 'position:fixed;left:8px;top:4px;z-index:9999;font:12px monospace;color:#9fc4ff;pointer-events:none';
+    document.body.appendChild(line);
+    window.setInterval(() => (line.textContent = this.report()), 500);
+  }
+
+  /** One line for whoever is looking for a fault on a telephone (?snd=1). */
+  public report(): string {
+    const c = this.ctx;
+    return `${c?.state ?? 'none'} ${c?.currentTime.toFixed(0) ?? 0}s peak ${linearToDb(this.peak).toFixed(0)} voices ${this.voices.size} sunk ${this.sunk ? 1 : 0} rebuilt ${this.rebuilt} ${this.why}`;
   }
 }
 
@@ -373,9 +524,9 @@ export class WeatherSoundController {
   public cellar = false;
   private cellarNow = 0;
   private cellarSnd: PlayingSound | null = null;
-  private crashSrc: AudioBufferSourceNode | null = null;
-  private crashGain: GainNode | null = null;
-  private crashFilter: BiquadFilterNode | null = null;
+  private surge = 0;
+  /** The weather is let in over the first few seconds; it does not start with a blow. */
+  private risen = 0;
   private disposed = false;
 
   public async start(): Promise<void> {
@@ -399,50 +550,6 @@ export class WeatherSoundController {
     this.sea = sea;
     this.wind = wind;
     this.rainSnd = rainSnd;
-    this.startCrashSynth();
-  }
-
-  private startCrashSynth(): void {
-    if (this.crashSrc || this.disposed) return;
-    const ctx = AudioEngine.getContext();
-    const out = AudioEngine.getOutputNode();
-    if (!ctx || !out) return;
-
-    // 4-second looping pink/brown surf roar noise buffer modulated dynamically on wave impacts
-    const len = ctx.sampleRate * 4;
-    const buf = ctx.createBuffer(1, len, ctx.sampleRate);
-    const ch = buf.getChannelData(0);
-    let b0 = 0;
-    let b1 = 0;
-    let b2 = 0;
-    for (let i = 0; i < len; i++) {
-      const white = Math.random() * 2 - 1;
-      b0 = 0.996 * b0 + white * 0.065;
-      b1 = 0.96 * b1 + white * 0.14;
-      b2 = 0.72 * b2 + white * 0.35;
-      ch[i] = Math.max(-1, Math.min(1, (b0 * 1.15 + b1 * 0.55 + b2 * 0.25) * 0.85));
-    }
-
-    const src = ctx.createBufferSource();
-    src.buffer = buf;
-    src.loop = true;
-
-    const filter = ctx.createBiquadFilter();
-    filter.type = 'lowpass';
-    filter.frequency.value = 340;
-    filter.Q.value = 0.85;
-
-    const gain = ctx.createGain();
-    gain.gain.value = 0.0;
-
-    src.connect(filter);
-    filter.connect(gain);
-    gain.connect(out);
-    src.start();
-
-    this.crashSrc = src;
-    this.crashFilter = filter;
-    this.crashGain = gain;
   }
 
   public update(delta: number): void {
@@ -459,22 +566,17 @@ export class WeatherSoundController {
     this.dreadSnd?.setVolumeDb(this.dreadNow < 0.01 ? -80 : linearToDb(this.dreadNow) - 5);
 
     this.cellarNow += ((this.cellar ? 1 : 0) - this.cellarNow) * (1 - Math.exp(-1.6 * delta));
-    this.cellarSnd?.setVolumeDb(this.cellarNow < 0.01 ? -80 : linearToDb(this.cellarNow) - 9 + this.stormNow * 3 - 9 * this.hushNow);
+    this.cellarSnd?.setVolumeDb(this.cellarNow < 0.01 ? -80 : linearToDb(this.cellarNow) - 11 + this.stormNow * 3 - 9 * this.hushNow);
 
     const m = -18.0 * this.muffle - 46 * this.hushNow;
-    const surgeBoost = this.waveCrash * 4.5 * this.seaProximity * (0.3 + this.stormNow);
-    this.sea?.setVolumeDb(-13.0 + this.stormNow * 11 + m + surgeBoost);
-    this.wind?.setVolumeDb(-24.0 + this.stormNow * 20 + m * 1.2);
-    this.rainSnd?.setVolumeDb(linearToDb(Math.max(this.rain, 0.001)) - 4.0 + m * 1.3);
+    this.surge += (this.waveCrash - this.surge) * (1 - Math.exp(-1.6 * delta));
+    const surgeBoost = this.surge * 3 * this.seaProximity;
+    this.risen = Math.min(1, this.risen + delta / 5);
+    const rise = 24 * (1 - this.risen) ** 2;
+    this.sea?.setVolumeDb(-9.0 + this.stormNow * 11 + m + surgeBoost - rise);
+    this.wind?.setVolumeDb(-24.0 + this.stormNow * 20 + m * 1.2 - rise);
+    this.rainSnd?.setVolumeDb(linearToDb(Math.max(this.rain, 0.001)) - 1.0 + m * 1.3 - rise);
 
-    if (!this.crashSrc) this.startCrashSynth();
-    if (this.crashGain && this.crashFilter) {
-      const crash = Math.pow(Math.max(0, Math.min(1, this.waveCrash)), 1.35);
-      const targetDb =
-        -30.0 + this.stormNow * 8 + crash * 22.0 + m * 1.15 + linearToDb(Math.max(this.seaProximity, 0.25));
-      this.crashGain.gain.value = dbToGain(targetDb);
-      this.crashFilter.frequency.value = 260 + crash * 1450 * (1 - this.muffle * 0.65);
-    }
   }
 
   public dispose(): void {
@@ -486,16 +588,8 @@ export class WeatherSoundController {
     this.dreadSnd = null;
     this.cellarSnd?.stop();
     this.cellarSnd = null;
-    try {
-      this.crashSrc?.stop();
-    } catch {
-      // ignore
-    }
     this.sea = null;
     this.wind = null;
     this.rainSnd = null;
-    this.crashSrc = null;
-    this.crashFilter = null;
-    this.crashGain = null;
   }
 }

@@ -100,7 +100,7 @@ export class Under {
   }
 
   private at(p: THREE.Vector3, name: string, db: number, ref = 2.5): void {
-    void AudioEngine.playAt(name, this.W(p), db, 40, ref);
+    void AudioEngine.playAt(name, this.W(p), db, 40, ref, 'near');
   }
 
   public loose(): THREE.Object3D[] {
@@ -247,8 +247,7 @@ export class Under {
     const b = this.below;
     const from = Below.CASK_FROM[i];
     const seconds = i === 2 ? 1.9 : 1.7;
-    this.at(V(2.7 + from.x + 0.5, -3, -8 + from.z), i === 2 ? 'set_down' : 'cask', -2);
-    if (i === 2) this.d.scenes.run(this.later(0.5, () => this.at(V(-3.6, -3, -7.9), 'cask', -2)), 'rumble');
+    this.at(V(2.7 + from.x + 0.5, -3, -8 + from.z), i === 1 ? 'cask2' : 'cask1', 7);
     const t0 = this.st.elapsed;
     for (;;) {
       const k = Math.min(1, (this.st.elapsed - t0) / seconds);
@@ -278,10 +277,9 @@ export class Under {
     this.busy = true;
     this.d.scenes.run(this.later(0.35, () => this.standLantern(true)), 'stood');
     yield* hands.go({ eye: V(-2.95, -1.86, -7.75), look: V(-4.7, -2.42, -7.83), fov: 66 }, 0.7);
-    yield* hands.tap('Tap to pull the stones away', V(-4.55, -2.5, -7.7), 'stones2', (n) => {
-      if (n === 1) {
-        this.at(Below.DOOR_AT, 'stones1', 0);
-      } else this.at(Below.DOOR_AT, n % 2 ? 'stones2' : 'stones3', -1);
+    yield* hands.tap('Tap to pull the stones away', V(-4.55, -2.5, -7.7), '', (n) => {
+      this.at(Below.DOOR_AT, `stones${1 + ((n - 1) % 5)}`, 3);
+      if (n === Below.PULLS) this.at(Below.DOOR_AT, 'rubble', 3);
       if (n === 1) this.d.think('Laid dry. Nobody meant this to be a wall for long.', 3.4);
       return b.pullStones(n);
     });
@@ -452,7 +450,7 @@ export class Under {
       return;
     }
     // Close to the one that sits there even this draws back
-    const db = this.inside ? -4 - 6 * this.held : past ? lerp(-13, -6, Below.depth(p)) : -30 + 13 * open * by;
+    const db = this.inside ? 1 - 6 * this.held : past ? lerp(-8, -1, Below.depth(p)) : -26 + 15 * open * by;
     this.hollowDb += (db - this.hollowDb) * (1 - Math.exp(-(past ? 1.5 : 3) * dt));
     this.hollow.setVolumeDb(this.hollowDb);
   }
@@ -468,14 +466,15 @@ export class Under {
       }
       return;
     }
-    if (!this.seaAsked) {
+    if (!this.sea) {
+      if (this.seaAsked) return;
       this.seaAsked = true;
       void AudioEngine.playAt('sea', this.W(Below.DOOR_AT), -60, 200, 3).then((s) => {
         this.sea = s;
         this.seaAsked = false;
       });
+      return;
     }
-    if (!this.sea) return;
     const past = Below.contains(p);
     const depth = Below.depth(p);
     const near = 1 - clamp((p.x - Below.DOOR_AT.x) / 7.5, 0, 1);
@@ -483,6 +482,7 @@ export class Under {
     if (past) db = lerp(-2, 3, depth);
     else if (this.known.found) db = lerp(-13, -3, door.openness) + 3 * near;
     else db = (day >= 3 ? -13 : day === 2 ? -18 : -26) + 9 * near * near + (this.known.casks === 3 ? 4 : 0);
+    db -= 11; // the recording is a loud one, and what he does has to stand out over it
     db += 2.6 * Math.sin(this.st.elapsed * 0.82) * (0.4 + 0.6 * depth);
     this.seaDb += (db - this.seaDb) * (1 - Math.exp(-3 * dt));
     this.sea.setVolumeDb(this.seaDb);
@@ -657,7 +657,7 @@ export class Under {
     if (this.drip > 0) return;
     this.drip = 5 + Math.random() * 9;
     const a = Math.random() * Math.PI * 2;
-    void AudioEngine.playAt(`drip${1 + Math.floor(Math.random() * 2)}`, st.player.position.clone().add(V(Math.sin(a) * 9, 1, Math.cos(a) * 9)), 0, 30, 4, 'below');
+    void AudioEngine.playAt(`drip${1 + Math.floor(Math.random() * 4)}`, st.player.position.clone().add(V(Math.sin(a) * 9, 1, Math.cos(a) * 9)), 0, 30, 4, 'below');
   }
 
   // ---------------------------------------------------------------- the talking

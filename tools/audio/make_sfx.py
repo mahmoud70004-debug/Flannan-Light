@@ -19,7 +19,10 @@ def put(dst, at, x, g=1.0):
 def loop(x, fade=1.0):
     n = int(fade * SR); y = x[:-n].copy(); w = np.linspace(0, 1, n)
     y[:n] = y[:n] * np.sqrt(w) + x[-n:] * np.sqrt(1 - w); return y
+RECORDED = ('void', 'sea', 'cellar', 'wind', 'rain', 'oars', 'archdoor', 'archshut', 'door_close', 'crackle')  # now from make_recorded.py
+RECORDED_SETS = ('stones', 'cask', 'bolt', 'creak', 'drip', 'step_wood', 'step_stone', 'step_gravel')
 def save(name, x, peak, q=3):
+    if name in RECORDED or name.startswith(RECORDED_SETS): return
     x = x / max(np.abs(x).max(), 1e-9) * peak
     with tempfile.NamedTemporaryFile(suffix=".wav") as f:
         sf.write(f.name, x.astype(np.float32), SR)
