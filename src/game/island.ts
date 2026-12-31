@@ -207,6 +207,10 @@ export class Island {
     }
   }
 
+  public turf(): THREE.Mesh[] {
+    return this.terrainMeshes.map((t) => t.mesh);
+  }
+
   public getWaveCrashIntensity(timeSec: number): number {
     const primary = 0.5 + 0.5 * Math.sin(timeSec * 0.82 - 0.7);
     const mod = 0.6 + 0.4 * Math.sin(timeSec * 0.31 + 1.1);

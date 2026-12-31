@@ -14,6 +14,7 @@ import { StFlannanChapel } from './chapel';
 import { GullSpawner } from './gulls';
 import type { SubtitleCue } from './interactables';
 import { Tex } from './tex';
+import { loadFittings } from './fittings';
 import { Island, SEA_Y } from './island';
 import { removeLightWalls } from './lightWalls';
 import { Lighthouse } from './lighthouse';
@@ -28,6 +29,7 @@ import { drawInFront, PlayerController } from './player';
 import { detectSoftwareGl, PostProcessPipeline } from './postProcess';
 import type { GameSettings } from './settings';
 import { StormDebris } from './stormDebris';
+import { Grounds } from './grounds';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { loadFigures } from './story/figures';
 import { Director } from './story/director';
@@ -145,6 +147,7 @@ export class FlannanGameEngine implements Stage {
   private gulls!: GullSpawner;
   private wind = new WindController();
   private stormDebris!: StormDebris;
+  private grounds!: Grounds;
   private tramway!: InclineTramway;
   public chapel!: StFlannanChapel;
 
@@ -421,6 +424,8 @@ export class FlannanGameEngine implements Stage {
       new GLTFLoader().loadAsync(url('assets/models/hand.glb')).catch(missing),
       loadSitter(url).catch(missing),
     ]);
+    // Before the island, because the rooms are built as soon as it stands
+    await Promise.all([Tex.load(url), loadFittings(url).catch(missing)]);
     await this.island.load();
     if (this.disposed) return;
 
@@ -450,6 +455,8 @@ export class FlannanGameEngine implements Stage {
     this.island.cutTerrainAndRegisterCollision(this.lighthouse.group.matrixWorld);
 
     const walkPts = this.island.walkPoints();
+    this.grounds = new Grounds(this.collision, this.lighthouse.group.matrixWorld, this.island.turf(), walkPts);
+    this.scene.add(this.grounds.group);
     this.stormDebris = new StormDebris(this.collision, walkPts);
     this.scene.add(this.stormDebris.group);
 
@@ -859,7 +866,7 @@ export class FlannanGameEngine implements Stage {
     const under = underground && _local.y < Below.OUT_OF_SIGHT;
     if (under !== this.under) {
       this.under = under;
-      for (const o of [this.island.group, this.stormDebris.group, this.tramway.group, this.chapel.group]) o.visible = !under;
+      for (const o of [this.island.group, this.grounds.group, this.stormDebris.group, this.tramway.group, this.chapel.group]) o.visible = !under;
       this.scene.background = under ? NOTHING : this.farAway; // what is at the end of a dark passage
       this.renderer.shadowMap.autoUpdate = !under;
     }
@@ -883,7 +890,9 @@ export class FlannanGameEngine implements Stage {
     this.lighthouse.setViewer(this.player.head.position);
     this.lighthouse.update(delta, windState);
     if (!under) {
+      this.grounds.see(this.player.head.position, indoors);
       this.stormDebris.update(delta, windState);
+      this.grounds.update(delta, windState);
       this.gulls.update(delta);
     }
 

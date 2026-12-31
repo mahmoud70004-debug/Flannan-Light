@@ -50,7 +50,47 @@ function fbm2(x: number, y: number, size: number, baseCell: number, octaves: num
 export interface TexEntry {
   data: Float32Array;
   size: number;
-  texture: THREE.DataTexture;
+  texture: THREE.Texture;
+  /** The slope that was scanned with it, where it was. */
+  slope?: THREE.Texture;
+}
+
+/** Scanned surfaces (tools/surfaces/make.py), by the name they are asked for. Until they are here, or if they never come, the drawn ones do. */
+const scanned = new Map<string, TexEntry>();
+const SCANS = ['masonry', 'bricks', 'flagstone', 'planks', 'plaster', 'rough', 'burlap', 'linen', 'wool', 'rock', 'island_turf', 'timber', 'iron', 'stone'] as const;
+
+async function readScan(url: string): Promise<TexEntry> {
+  const img = await new THREE.ImageLoader().loadAsync(url);
+  const size = img.width;
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = size;
+  const g = canvas.getContext('2d', { willReadFrequently: true })!;
+  g.drawImage(img, 0, 0);
+  const px = g.getImageData(0, 0, size, size).data;
+  const data = new Float32Array(0);
+  const tone = new Uint8Array(size * size * 4);
+  const slope = new Uint8Array(size * size * 4);
+  for (let i = 0; i < px.length; i += 4) {
+    tone[i] = tone[i + 1] = tone[i + 2] = px[i + 2];
+    const x = px[i] / 127.5 - 1;
+    const y = px[i + 1] / 127.5 - 1;
+    slope[i] = px[i];
+    slope[i + 1] = px[i + 1];
+    slope[i + 2] = Math.round((Math.sqrt(Math.max(0.05, 1 - x * x - y * y)) * 0.5 + 0.5) * 255);
+    tone[i + 3] = slope[i + 3] = 255;
+  }
+  const make = (bytes: Uint8Array, space: THREE.ColorSpace) => {
+    const t = new THREE.DataTexture(bytes, size, size, THREE.RGBAFormat);
+    t.wrapS = t.wrapT = THREE.RepeatWrapping;
+    t.magFilter = THREE.LinearFilter;
+    t.minFilter = THREE.LinearMipmapLinearFilter;
+    t.generateMipmaps = true;
+    t.anisotropy = 4;
+    t.colorSpace = space;
+    t.needsUpdate = true;
+    return t;
+  };
+  return { data, size, texture: make(tone, THREE.SRGBColorSpace), slope: make(slope, THREE.NoColorSpace) };
 }
 
 const texCache = new Map<string, TexEntry>();
@@ -62,7 +102,7 @@ function makeTex(
   fn: (x: number, y: number) => number,
   smoothFilter = true,
 ): TexEntry {
-  const cached = texCache.get(key);
+  const cached = scanned.get(key.replace(/_v\d+$/, '')) ?? texCache.get(key);
   if (cached) return cached;
   const data = new Float32Array(size * size);
   const rgba = new Uint8Array(size * size * 4);
@@ -92,7 +132,8 @@ function makeTex(
   return entry;
 }
 
-function makeNormalMap(entry: TexEntry, key: string, strength: number): THREE.DataTexture {
+function makeNormalMap(entry: TexEntry, key: string, strength: number): THREE.Texture {
+  if (entry.slope) return entry.slope;
   const nk = `${key}:${strength}`;
   const cached = normCache.get(nk);
   if (cached) return cached;
@@ -139,6 +180,33 @@ function makeNormalMap(entry: TexEntry, key: string, strength: number): THREE.Da
 }
 
 export const Tex = {
+  /** Before anything is built of them. One that will not come is drawn instead, as they all once were. */
+  async load(url: (path: string) => string): Promise<void> {
+    await Promise.all(
+      SCANS.map(async (k) => {
+        if (scanned.has(k)) return;
+        try {
+          scanned.set(k, await readScan(url(`assets/textures/ground/${k}.webp`)));
+        } catch (e) {
+          console.error('A surface could not be loaded', k, e);
+        }
+      }),
+    );
+  },
+
+  /** One of the scans by name, or what stands in for it. */
+  scan(name: (typeof SCANS)[number], otherwise: () => TexEntry): TexEntry {
+    return scanned.get(name) ?? otherwise();
+  },
+
+  linen(): TexEntry {
+    return scanned.get('linen') ?? Tex.plaster();
+  },
+
+  wool(): TexEntry {
+    return scanned.get('wool') ?? Tex.burlap();
+  },
+
   // Coursed dressed ashlar granite blocks with beveled mortar seams & salt/rain weathering
   masonry(): TexEntry {
     const S = 256;

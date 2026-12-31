@@ -36,6 +36,7 @@ npm run build
   `pip install bpy scikit-image scipy pillow`, then `python tools/figures/build.py stand public/assets/models` (also `row`, `other`, and `hand` with `SIZE=512`).
   It also leaves its textures and a `.blend` in that folder; only the `.glb` files belong in the game.
 - `tools/below/` the rock and the one who sits in it, sculpted the same way: `python tools/below/carve.py public/assets/models`, then `sitter.py`.
+- `tools/surfaces/`, `tools/props/`, `tools/rooms/` the scanned surfaces, the borrowed things, and the rooms and grounds carved round them. Sources and commands are in `docs/ASSETS.md`.
 - `tools/store/` the store under the light, stone by stone, with its furniture: `python tools/store/grain.py public/assets/textures`, then `python tools/store/build.py public/assets/models`. Its plan is written down once more in `src/game/storePlan.ts` (doorways, bars, tanks): change both together. `storeMaterial.ts` is what it is lit by.
   `grain.py` draws the three grains it is covered with, into `public/assets/textures`.
 - `docs/` earlier design documents. They were written for the Godot version and describe intent, not the current code.
