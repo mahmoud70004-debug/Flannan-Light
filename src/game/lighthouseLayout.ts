@@ -1,3 +1,5 @@
+import { STORE } from './storePlan.ts';
+
 export interface SpiralRailSegment {
   step: number;
   t: number;
@@ -62,10 +64,8 @@ export function isPointInUndergroundVault(
 ): boolean {
   if (y >= -0.5 || y < storeFloorY - 1.2) return false;
   const inStairwell = x > 3.2 && x < 5.4 && z > -5.5 && z < -0.4;
-  // StoreRoom + West Cistern Annex span x in [-5.2, 6.2], z in [-11.2, -5.0]
-  const inMainStore = x > -0.8 && x < 6.2 && z > -11.2 && z <= -5.0;
-  const inVaultAnnex = x >= -5.2 && x <= -0.6 && z > -10.8 && z < -5.3;
-  return inStairwell || inMainStore || inVaultAnnex;
+  const b = STORE.bounds;
+  return inStairwell || (x >= b.x0 && x < b.x1 && z > b.z0 && z <= b.z1);
 }
 
 export interface PolarPropFootprint {

@@ -3,6 +3,7 @@ import { AudioEngine, type PlayingSound } from '../audio';
 import { FLAME_DROP } from '../lantern';
 import { Lighthouse } from '../lighthouse';
 import { MeshBuilder } from '../meshBuilder';
+import { storeWay } from '../storePlan';
 import { Below } from '../tunnel';
 import type { InteractableTarget } from '../physics';
 import { strokeAt } from './oars';
@@ -37,7 +38,6 @@ const FLOOR = Lighthouse.FLOOR_Y;
 const CELLAR = Lighthouse.STORE_FLOOR_Y;
 const V = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z);
 /** Store room space to tower space. */
-const S = (x: number, y: number, z: number) => V(2.7 + x, CELLAR + y, -8 + z);
 const polar = (a: number, r: number, y: number) => MeshBuilder.polar(a, r, y);
 
 const NIGHTS = new Set([6, 10]);
@@ -367,9 +367,9 @@ export class Director {
     const there = zone(target.y > -0.2 && target.y < 2.4 ? target.clone().setY(0.05) : target);
     // The foot of the stair stands between him and the back of the room
     if (here === 'ground' && there === 'ground' && me.z > 1.35 && me.x < 0.1 && target.z < 1) return this.W(V(0.3, 1.4, 0.8));
-    // In at the store door and round the end of the wall, to whatever is in the back room
-    if (here === 'cellar' && there === 'cellar' && target.x < -0.4 && me.x > -0.35) {
-      return this.W(me.x > 1.9 && me.z > -6.9 ? V(3.7, CELLAR + 1.4, -7.6) : V(-0.9, CELLAR + 1.4, -8));
+    if (here === 'cellar' && there === 'cellar') {
+      const w = storeWay(me, target);
+      return w ? this.W(V(w[0], CELLAR + 1.4, w[1])) : goal;
     }
     if (here === there) return here === 'out' ? this.alongTheWalk(goal) : here === 'top' || here === 'gallery' ? this.roundTheLens(target) : goal;
     const go = (p: THREE.Vector3) => this.W(p);
@@ -402,8 +402,10 @@ export class Director {
         if (there !== 'cellar') return go(me.z < -0.5 ? V(4.4, 1.3, 0) : shedDoor);
         return go(me.x < 3.95 ? V(4.45, 1.3, 0) : V(4.3, -1.4, -3.4));
       case 'cellar':
-        if (me.x < 0.2) return go(V(0.9, CELLAR + 1.4, -8));
-        if (me.x < 2 && me.z < -5.2) return go(V(3.4, CELLAR + 1.4, -7.7));
+      {
+        const w = me.z < -5.2 ? storeWay(me, V(4.3, 0, -5)) : null;
+        if (w) return go(V(w[0], CELLAR + 1.4, w[1]));
+      }
         return go(me.z < -5.2 ? V(4.3, CELLAR + 1.4, -4.5) : V(4.3, 1.2, 0));
       default:
         return me.z > 0 && me.y > -0.5 && Math.hypot(me.x, me.z - 3.8) < 2.4 ? go(V(0, 1.4, 2.2)) : this.alongTheWalk(go(V(0, 1.4, 3.8)));
@@ -1137,9 +1139,9 @@ export class Director {
         size: V(0.55, 0.5, 0.55),
       },
       rennie_1: { pos: V(-0.8, 0.45, -3.62), size: V(0.7, 0.5, 0.5) },
-      rennie_2: { pos: S(-4.8, 0.85, 1.6), size: V(0.95, 0.7, 0.75) },
+      rennie_2: { pos: V(5.68, CELLAR + 0.95, -7.4), size: V(0.7, 0.5, 0.75) },
       rennie_3: { pos: polar(136, Lighthouse.R_IN - 0.55, 1.35), size: V(0.7, 0.8, 0.5) },
-      cistern: { pos: S(-6.45, 0.65, -1.25), size: V(1.5, 1.3, 1.5) },
+      cistern: { pos: V(-1.3, CELLAR + 1.35, -7.62), size: V(0.5, 1.1, 1.2) },
       rennie_4: { pos: this.st.chapel.altar, size: V(1.2, 1.2, 1.4), world: true },
       own_hand: { pos: V(-0.66, 0.78, -5.6), size: V(0.5, 0.4, 0.5) },
     };
@@ -1206,7 +1208,7 @@ export class Director {
       crate.position.copy(place);
       crate.rotation.set(0, 0.5, 0);
       crate.visible = true;
-      const down = S(-5.0, 0.01, -0.86);
+      const down = V(-2.0, CELLAR + 0.004, -8.62);
       pick('crate', place.clone().add(V(0, 0.25, 0)), V(0.8, 0.9, 0.8), 'Pick up the crate', () => {
         this.carrying = 'crate';
         this.st.setCarried(crate);
@@ -1215,7 +1217,7 @@ export class Director {
       });
       this.station({
         id: 'crate_down',
-        pos: S(-5.0, 0.5, -0.86),
+        pos: V(-2.0, CELLAR + 0.5, -8.62),
         size: V(1.3, 1.6, 1.2),
         prompt: () => (this.carrying === 'crate' ? 'Set it down' : null),
         press: () => {
@@ -1231,10 +1233,10 @@ export class Director {
       });
     } else if (this.day === 2 || this.day === 5) {
       const can = this.props.oilCan;
-      can.position.copy(S(-5.25, 0.002, -0.95));
+      can.position.copy(V(-1.75, CELLAR + 0.004, -8.7));
       can.rotation.set(0, 0.6, 0);
       can.visible = true;
-      pick('can', S(-5.25, 0.25, -0.95), V(0.8, 0.9, 0.8), 'Take the oil can', () => {
+      pick('can', V(-1.75, CELLAR + 0.25, -8.7), V(0.8, 0.9, 0.8), 'Take the oil can', () => {
         this.carrying = 'oil';
         this.st.setCarried(can);
         this.finish('store');
@@ -2655,7 +2657,7 @@ export class Director {
       st.weather.hush = 0;
       this.props.cups.visible = true;
     }
-    const place = this.W(S(-0.75, 0.3, -1.35));
+    const place = this.W(V(3.4, CELLAR + 0.4, -10.7)); // where a tank is wanting
     this.storeSpot = place;
     yield () => this.distTo(place) < 3.4 && this.sees(place.clone().add(V(0, 0.5, 0)), 34, 5);
     yield 1.4;

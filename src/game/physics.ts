@@ -189,6 +189,8 @@ export class CollisionWorld {
   private grid = new Map<string, SpatialCollisionTri[]>();
   private allTris: SpatialCollisionTri[] = [];
   private dynamicBoxes: DynamicBoxCollider[] = [];
+  /** Whoever is walking about, or null while a scene has hold of him. A leaf that swings has to know. */
+  public body: THREE.Vector3 | null = null;
   private interactables: InteractableTarget[] = [];
   private queryStamp = 0;
   private scratchMove: SpatialCollisionTri[] = [];
@@ -285,6 +287,16 @@ export class CollisionWorld {
 
   public addDynamicBox(box: DynamicBoxCollider): void {
     this.dynamicBoxes.push(box);
+  }
+
+  /** How far into this box the man stands, in metres; 0 when he is clear of it. */
+  public inside(matrix: THREE.Matrix4, halfExtents: THREE.Vector3, radius = 0.34): number {
+    if (!this.body) return 0;
+    _probe.set(this.body.x, this.body.y + 0.9, this.body.z).applyMatrix4(_invMat.copy(matrix).invert());
+    if (Math.abs(_probe.y) > halfExtents.y + 0.6) return 0;
+    const dx = Math.max(0, Math.abs(_probe.x) - halfExtents.x);
+    const dz = Math.max(0, Math.abs(_probe.z) - halfExtents.z);
+    return Math.max(0, radius - Math.hypot(dx, dz));
   }
 
   public addInteractable(target: InteractableTarget): void {

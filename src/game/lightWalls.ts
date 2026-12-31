@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { STORE_GLSL, storeOpen } from './storePlan';
 
 /**
  * Point lights in this game cast no shadows (six shadow cubes each would sink a phone), so on their own they
@@ -13,6 +14,7 @@ const R_OUT2 = 3.6 * 3.6; // the annexes open into the tower inside this radius
 const GROUND = -0.12;
 /** Under this there is no oil store, only the island, and the sea with its boats. */
 const CELLAR = -4.2;
+const FRONT = -5.38;
 const TOP = 17.2;
 const SHED = { lo: [2.5, -60, -6.4], hi: [6.3, 2.85, 1.75] };
 const BED = { lo: [-1.45, -60, -6.25], hi: [1.45, 2.55, -2.5] };
@@ -106,12 +108,13 @@ export function openLine(a: P3, b: P3, doors: DoorsOpen): number {
     const c = at(t);
     if (c.y > GROUND && c.y < 2.2) g *= 1 - band(c.z, 0.55) * (1 - doors.z);
   }
-  // Below ground: the front wall of the oil store
-  t = (-5.38 - a.z) / d.z;
+  // Below ground: the front wall of the oil store, and the walls in it
+  t = (FRONT - a.z) / d.z;
   if (t > 0 && t < 1) {
     const c = at(t);
-    if (c.y < GROUND && c.y > CELLAR && c.x > -0.7 && c.x < 6.6) g *= band(c.x - 4.3, 0.55) * (1 - smooth(-1.32, -1.2, c.y)) * doors.w;
+    if (c.y < GROUND && c.y > CELLAR && c.x > -5 && c.x < 6.6) g *= band(c.x - 4.3, 0.55) * (1 - smooth(-1.32, -1.2, c.y)) * doors.w;
   }
+  if (Math.max(a.y, b.y) < GROUND && Math.min(a.y, b.y) > CELLAR && !storeOpen(a, b)) g = 0;
   return g;
 }
 
@@ -120,7 +123,7 @@ const v3 = (a: number[]) => `vec3(${a.map(f).join(', ')})`;
 
 const GLSL = /* glsl */ `
 #if NUM_POINT_LIGHTS > 1
-uniform vec4 uWallAt;
+${STORE_GLSL}uniform vec4 uWallAt;
 uniform vec4 uWallTurn;
 uniform vec4 uWallDoors;
 float wallBand( float v, float h ) { return 1.0 - smoothstep( h - 0.03, h + 0.09, abs( v ) ); }
@@ -206,16 +209,17 @@ float wallOpenLine( vec3 lightView, vec3 surfaceView ) {
     if ( c.y > ${f(GROUND)} && c.y < 2.2 ) g *= 1.0 - wallBand( c.z, 0.55 ) * ( 1.0 - uWallDoors.z );
   }
   #endif
-  t = ( -5.38 - a.z ) / d.z;
+  t = ( ${f(FRONT)} - a.z ) / d.z;
   if ( t > 0.0 && t < 1.0 ) {
     vec3 c = a + d * t;
-    if ( c.y < ${f(GROUND)} && c.y > ${f(CELLAR)} && c.x > -0.7 && c.x < 6.6 ) {
+    if ( c.y < ${f(GROUND)} && c.y > ${f(CELLAR)} && c.x > -5.0 && c.x < 6.6 ) {
       g *= wallBand( c.x - 4.3, 0.55 ) * ( 1.0 - smoothstep( -1.32, -1.2, c.y ) );
       #ifndef DOOR_LEAF
         g *= uWallDoors.w;
       #endif
     }
   }
+  if ( max( a.y, b.y ) < ${f(GROUND)} && min( a.y, b.y ) > ${f(CELLAR)} ) g *= storeOpenLine( a, b );
   return g;
 }
 #endif

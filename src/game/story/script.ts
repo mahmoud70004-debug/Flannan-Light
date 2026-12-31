@@ -383,7 +383,7 @@ export const DOCS: PaperDoc[] = [
     prompt: 'Read the manifest',
     from: 2,
     body:
-      'Paraffin, 3 casks. Flour, 4 sacks. Coal, 2.\n\nAcross it, in the same hand:\n\nCounted again. It is always right in the day.\nWhatever moves the sacks at night puts them back.\nI find I am grateful for that. It is tidy, at least.\n\nA. R.',
+      'Paraffin, 5 tanks. Flour, 7 sacks. Casks, 3.\n\nAcross it, in the same hand:\n\nCounted again. It is always right in the day.\nWhatever moves the sacks at night puts them back.\nI find I am grateful for that. It is tidy, at least.\n\nA. R.',
   },
   {
     id: 'rennie_3',
@@ -455,7 +455,7 @@ export const MURMURS: Record<number, Murmur[]> = {
   ],
   2: [
     { at: 'ground', before: 'baro', text: 'Tea first. No. The glass first, and then tea.' },
-    { at: 'shed', before: 'store', text: 'Nine casks, four sacks, two cans. I will count them once a week and no oftener.' },
+    { at: 'shed', before: 'store', text: 'Five tanks, seven sacks, three casks. There is a ring on the floor where a sixth tank stood.' },
     { at: 'cellar', after: 'store', text: 'Full, and heavier than it looks. I had better not stop on the stair.' },
     { at: 'spiral', after: 'store', text: 'I could rig a line and haul the oil up outside. In a flat calm. In June.' },
     { at: 'top', after: 'oil', text: 'She takes two gallons a night. I take rather less.' },

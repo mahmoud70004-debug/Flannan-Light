@@ -4,7 +4,10 @@ import { AudioEngine } from './audio';
 import { caveLight, caveMaterial, loadGrain } from './caveMaterial';
 import { CELLAR_ANNEX_BOUNDS, HIDDEN_DOOR } from './lighthouseLayout';
 import type { CollisionWorld } from './physics';
+import { LeafBody } from './interactables';
 import { RoomKit } from './roomKit';
+import { storeMaterial } from './storeMaterial';
+import type { StoreRoom } from './storeRoom';
 import { Tex, texHash } from './tex';
 
 const V = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z);
@@ -68,7 +71,7 @@ export type DoorState = 'walled' | 'bolted' | 'shut' | 'open';
 /** The door in the store wall. It is older than the tower, and it bolts on the keeper's side. */
 export class ArchDoor {
   public readonly hinge = new THREE.Group();
-  private readonly bolts: THREE.Mesh[] = [];
+  private readonly bolts: THREE.Object3D[] = [];
   private angle = 0;
   private from = 0;
   private to = 0;
@@ -77,51 +80,36 @@ export class ArchDoor {
   private drawn = 0;
   private drawTo = 0;
   public state: DoorState = 'walled';
+  private readonly body: LeafBody;
   public static readonly WIDTH = 1.0;
   public static readonly OPEN = (96 * Math.PI) / 180;
 
-  constructor(parent: THREE.Object3D, wood: THREE.Material, iron: THREE.Material, collision: CollisionWorld) {
+  constructor(parent: THREE.Object3D, collision: CollisionWorld) {
     const half = ArchDoor.WIDTH / 2;
     this.hinge.position.set(WALL_X - 0.04, TOP_Y + 0.015, Z0 - half);
     parent.add(this.hinge);
-    const leaf = new THREE.Mesh(slab(new THREE.Shape(archPath(half - 0.012, 1.43, 0.9)), 0.09), wood);
-    leaf.position.set(-0.045, 0, half);
-    this.hinge.add(leaf);
-    const add = (w: number, h: number, d: number, x: number, y: number, z: number) => {
-      const m = new THREE.Mesh(new THREE.BoxGeometry(d, h, w), iron);
-      m.position.set(x, y, z);
-      this.hinge.add(m);
-      return m;
-    };
-    // Long strap hinges, ending in a split curl, and studs in rows
-    for (const y of [0.42, 1.38]) {
-      add(0.82, 0.075, 0.03, 0.012, y, 0.42);
-      add(0.03, 0.2, 0.03, 0.012, y, 0.8);
-      for (let i = 0; i < 4; i++) add(0.035, 0.035, 0.05, 0.02, y, 0.12 + i * 0.19);
-    }
-    for (const y of [0.9, 1.75]) for (let i = 0; i < 4; i++) add(0.028, 0.028, 0.03, 0.006, y, 0.2 + i * 0.2);
-    // The bolts run into the stone on the side away from the hinge
-    for (const y of [0.68, 1.62]) {
-      for (const z of [0.58, 0.84]) add(0.05, 0.11, 0.075, 0.03, y, z);
-      const rod = add(0.56, 0.045, 0.045, 0.045, y, 0.86);
-      const knob = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.035, 0.035), iron);
-      knob.position.set(0.045, 0, -0.16);
-      rod.add(knob);
-      this.bolts.push(rod);
-    }
     const he = V(0.06, 1.1, half - 0.02);
     const mid = new THREE.Object3D();
     mid.position.set(-0.045, 1.1, half);
     this.hinge.add(mid);
-    collision.addDynamicBox({
-      id: 'arch_leaf',
-      halfExtents: he,
-      enabled: () => this.state !== 'open' || this.t < 1,
-      getMatrixWorld: () => {
-        mid.updateWorldMatrix(true, false);
-        return mid.matrixWorld;
-      },
-    });
+    const getMatrixWorld = () => {
+      mid.updateWorldMatrix(true, false);
+      return mid.matrixWorld;
+    };
+    this.body = new LeafBody(collision, getMatrixWorld, he, 'z', V(1, 0, 0));
+    collision.addDynamicBox({ id: 'arch_leaf', halfExtents: he, enabled: () => this.body.solid(), getMatrixWorld });
+  }
+
+  public furnish(store: StoreRoom): void {
+    this.hinge.add(store.piece('leaf'));
+    // The bolts run into the stone on the side away from the hinge
+    for (const y of [0.68, 1.62]) {
+      const rod = store.piece('bolt');
+      rod.position.set(0.045, y, 0.86);
+      this.hinge.add(rod);
+      this.bolts.push(rod);
+    }
+    this.pose();
   }
 
   public centre(): THREE.Vector3 {
@@ -153,8 +141,9 @@ export class ArchDoor {
   }
 
   public update(dt: number): void {
+    const pace = this.body.pace(dt, this.t < 1, this.to > this.from ? this.to - this.angle : 0);
     if (this.t >= 1 && this.drawn === this.drawTo) return;
-    this.t = Math.min(1, this.t + dt / this.seconds);
+    this.t = Math.min(1, this.t + (dt * pace) / this.seconds);
     const k = this.t * this.t * (3 - 2 * this.t);
     this.angle = this.from + (this.to - this.from) * k;
     const d = dt / 1.9;
@@ -189,6 +178,8 @@ export class Below extends RoomKit {
   /** Where it sits: the middle of its head, and which way its body faces. */
   public static readonly SEAT = V(-32.0, -8.86, -20.6);
   public static readonly WATER_Y = -11.72;
+  /** Feet lower than this under the tower, and the eye is under the ground too. */
+  public static readonly OUT_OF_SIGHT = -2.2;
   private readonly rough: THREE.InstancedMesh;
   private readonly stones: Stone[] = [];
   private readonly wet: THREE.Mesh;
@@ -199,16 +190,15 @@ export class Below extends RoomKit {
 
   /** Before the casks are moved, and after. They stand clear of the dry wall, which leans out a little. */
   public static readonly CASK_FROM = [V(-6.72, 0.453, -0.2), V(-6.72, 0.453, 0.5), V(-6.71, 1.36, 0.16)];
-  public static readonly CASK_TO = [V(-3.72, 0.453, -1.86), V(-3.7, 0.453, -1.18), V(-3.74, 0.453, 1.28)];
+  public static readonly CASK_TO = [V(-4.42, 0.453, 1.8), V(-4.4, 0.453, 1.12), V(-4.44, 0.453, 0.44)];
 
   constructor(collision: CollisionWorld, parent: THREE.Object3D) {
     super(collision);
     parent.add(this.group);
     parent.updateMatrixWorld(true);
-    this.buildFrame();
     this.buildStair();
     this.flushBatches();
-    this.door = new ArchDoor(this.group, this._darkWoodIn, this._ironIn, collision);
+    this.door = new ArchDoor(this.group, collision);
     this.rough = this.buildPatch();
     this.buildCasks();
     this.wet = this.buildWet();
@@ -260,19 +250,13 @@ export class Below extends RoomKit {
     return m;
   }
 
-  private buildFrame(): void {
-    const plate = [new THREE.Vector2(0.73, 0), new THREE.Vector2(0.73, 2.51), new THREE.Vector2(-0.73, 2.51), new THREE.Vector2(-0.73, 0)];
-    // Flush with the wall: the same stone laid out in the same world, so the joint does not show
-    const g = slab(portal(plate, archPath(ArchDoor.WIDTH / 2, 1.45, 0.9)), 0.3);
-    g.translate(WALL_X - 0.15, TOP_Y, Z0);
-    this.raw(g, this._stoneIn, true);
-  }
-
   private buildStair(): void {
     // Older work than the tower's, and never whitewashed
     const old = Tex.material(Tex.bricks(), 'bricks', 0.95, 0.5, 2.8, false, 0.25);
     const half = 0.66;
     const prof = archPath(half, 1.35, 1.0);
+    // The walls go down behind the treads; a tread is a step, and what is behind it would show in the corner
+    prof[0].y = prof[prof.length - 1].y = -0.45;
     const at: Array<[number, number]> = [
       [WALL_X - 0.3, TOP_Y],
       [HEAD_X, TOP_Y],
@@ -358,11 +342,8 @@ export class Below extends RoomKit {
       }
       y += h;
     }
-    const uv = new THREE.BoxGeometry(1, 1, 1);
-    const at = uv.attributes.uv;
-    for (let i = 0; i < at.count; i++) at.setXY(i, at.getX(i) * 0.3 + 0.13 * Math.floor(i / 4), at.getY(i) * 0.24 + 0.31 * Math.floor(i / 4));
-    const mat = new THREE.MeshStandardMaterial({ map: Tex.dabs().texture, color: 0xc4c4c4, roughness: 0.95 });
-    const mesh = new THREE.InstancedMesh(uv, mat, boxes.length);
+    // The shape of a stone comes with the store (see furnish)
+    const mesh = new THREE.InstancedMesh(new THREE.BufferGeometry(), storeMaterial('stone'), boxes.length);
     mesh.frustumCulled = false;
     const order = [...boxes.keys()].sort((a, b) => {
       // The middle goes first, low down where the water has been at it; the sides and the top hold out
@@ -385,7 +366,6 @@ export class Below extends RoomKit {
         b.s,
       );
       this.stones[i] = { home, rest, turn: Math.min(Below.PULLS - 1, Math.floor((k / boxes.length) * Below.PULLS)), t: 0 };
-      mesh.setColorAt(i, new THREE.Color().setScalar(0.66 + texHash(i, 12) * 0.42));
     });
     this.group.add(mesh);
     const wall = new THREE.Object3D();
@@ -408,20 +388,17 @@ export class Below extends RoomKit {
     return mesh;
   }
 
+  /** The casks and the leaf of the old door are built with the store. */
+  public furnish(store: StoreRoom): void {
+    for (const g of this.casks) g.add(store.piece('cask'));
+    this.door.furnish(store);
+    const rock = store.shape('rock_stone');
+    if (rock) this.rough.geometry = rock;
+  }
+
   private buildCasks(): void {
     for (let i = 0; i < 3; i++) {
       const g = new THREE.Group();
-      const staves = new THREE.Mesh(new THREE.CylinderGeometry(0.3, 0.3, 0.9, 12), this._woodIn);
-      g.add(staves);
-      for (const y of [-0.3, -0.05, 0.3]) {
-        const hoop = new THREE.Mesh(new THREE.CylinderGeometry(0.315, 0.315, 0.06, 12), this._ironIn);
-        hoop.position.y = y;
-        g.add(hoop);
-      }
-      g.traverse((o) => {
-        o.castShadow = true;
-        o.receiveShadow = true;
-      });
       this.group.add(g);
       this.casks.push(g);
       const still = new THREE.Matrix4();
@@ -549,7 +526,7 @@ export class Below extends RoomKit {
     const drop = i === 2 ? Math.min(1, e / 0.3) : 1;
     const go = i === 2 ? Math.max(0, (e - 0.3) / 0.7) : e;
     // Along the walls, not through the man who is moving it
-    const mid = V(-5.5, 0.453, i === 2 ? 1.45 : -1.35);
+    const mid = V(-5.75, 0.453, i === 2 ? -0.75 : -1.0);
     this.rolling[i] = k > 0 && k < 1;
     const p = a.clone().lerp(mid, go).lerp(mid.clone().lerp(b, go), go);
     if (i === 2) {

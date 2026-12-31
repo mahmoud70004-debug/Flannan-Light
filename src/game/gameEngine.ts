@@ -18,6 +18,8 @@ import { Island, SEA_Y } from './island';
 import { removeLightWalls } from './lightWalls';
 import { Lighthouse } from './lighthouse';
 import { Below, warmBelow } from './tunnel';
+import { storeGrain } from './storeMaterial';
+import { storePlace } from './storePlan';
 import { loadSitter } from './story/sitter';
 import { MeshBuilder } from './meshBuilder';
 import { paletteName } from './palettes';
@@ -121,6 +123,7 @@ export interface FrameMarks {
   hand: { x: number; y: number } | null;
 }
 
+const NOTHING = new THREE.Color(0x000000);
 const _local = new THREE.Vector3();
 const _mark = new THREE.Vector3();
 
@@ -178,6 +181,8 @@ export class FlannanGameEngine implements Stage {
   public talk: TalkView | null = null;
   public depths = 0;
   private deep = false;
+  private under = false;
+  private readonly farAway = new THREE.Color();
   public capture: Stage['capture'] = null;
   public skippable: (() => void) | null = null;
 
@@ -473,7 +478,8 @@ export class FlannanGameEngine implements Stage {
     };
     void this.weather.start();
     const [, hand] = await people;
-    await this.lighthouse.below.load(url).catch(missing);
+    await Promise.all([this.lighthouse.below.load(url).catch(missing), this.lighthouse.store.load(url).catch(missing)]);
+    this.lighthouse.below.furnish(this.lighthouse.store);
     warmBelow();
     if (this.disposed) return;
     this.director = new Director(this);
@@ -524,7 +530,7 @@ export class FlannanGameEngine implements Stage {
       if (!mat || Array.isArray(mat)) return;
       for (const t of [mat.map, mat.normalMap, mat.roughnessMap]) if (t?.image) this.renderer.initTexture(t);
     });
-    for (const u of [caveLight.tStrata, caveLight.tSoil, caveLight.tHide]) this.renderer.initTexture(u.value);
+    for (const t of [caveLight.tStrata.value, caveLight.tSoil.value, caveLight.tHide.value, ...storeGrain()]) this.renderer.initTexture(t);
     this.rehearse();
     this.ready = true;
     this.emitHud(null);
@@ -588,8 +594,8 @@ export class FlannanGameEngine implements Stage {
     const k = this.airT * this.airT * (3 - 2 * this.airT);
     const p = mixAtmosphere(this.airFrom, ATMOSPHERE_PRESETS[this.moodName], k, this.air);
     const srgb = (c: THREE.Color) => new THREE.Color().setRGB(c.r, c.g, c.b, THREE.SRGBColorSpace);
-    if (this.scene.background instanceof THREE.Color) this.scene.background.copy(srgb(p.sky_horizon));
-    else this.scene.background = srgb(p.sky_horizon);
+    this.farAway.copy(srgb(p.sky_horizon));
+    if (!this.scene.background) this.scene.background = this.farAway;
     if (!this.scene.fog) this.scene.fog = new THREE.FogExp2(0, p.fog_density);
     (this.scene.fog as THREE.FogExp2).color.copy(srgb(p.fog));
     this.hemi.color.copy(p.sky_horizon);
@@ -849,11 +855,17 @@ export class FlannanGameEngine implements Stage {
     // Past the last arch there is no day and no night, and nothing up there is drawn for the shadows' sake
     this.lighthouse.group.worldToLocal(_local.copy(this.player.position));
     const deep = underground && Below.beyond(_local);
-    // The passages lie at the height of the sea, which knows nothing of rock: it and the island over it are put away
-    this.island.group.visible = !(underground && Below.contains(_local) && Below.depth(_local) > 0.1);
+    // From the foot of the stair nothing of the island can be seen, nor any shadow it throws; and the passages lie at the
+    // height of the sea, which knows nothing of rock. So all of it is put away, and got out again on the way up.
+    const under = underground && _local.y < Below.OUT_OF_SIGHT;
+    if (under !== this.under) {
+      this.under = under;
+      for (const o of [this.island.group, this.stormDebris.group, this.tramway.group, this.chapel.group]) o.visible = !under;
+      this.scene.background = under ? NOTHING : this.farAway; // what is at the end of a dark passage
+      this.renderer.shadowMap.autoUpdate = !under;
+    }
     if (deep !== this.deep) {
       this.deep = deep;
-      this.renderer.shadowMap.autoUpdate = !deep;
       if (deep) this.ambient.color.setRGB(1, 1, 1);
       else this.ambient.color.copy(this.air.ambient);
     }
@@ -861,6 +873,7 @@ export class FlannanGameEngine implements Stage {
 
     const windState = this.wind.update(delta);
     this.player.physicsEnabled = this.controls === 'free' && !this.player.eye && delta > 0;
+    this.collision.body = this.player.physicsEnabled ? this.player.position : null;
     this.player.update(delta, this.moveInput, this.collision, windState, indoors);
     if (this.player.lanternShown()) {
       this.player.head.updateMatrixWorld(true);
@@ -869,8 +882,10 @@ export class FlannanGameEngine implements Stage {
     if (underground) this.lighthouse.below.light(this.player.lanternLight);
     this.lighthouse.setViewer(this.player.head.position);
     this.lighthouse.update(delta, windState);
-    this.stormDebris.update(delta, windState);
-    this.gulls.update(delta);
+    if (!under) {
+      this.stormDebris.update(delta, windState);
+      this.gulls.update(delta);
+    }
 
     const currentTarget = this.currentTarget();
 
@@ -929,7 +944,7 @@ export class FlannanGameEngine implements Stage {
       this.player.velocity.set(0, 0, 0);
     }
 
-    if (!deep) this.sunShadow.update(this.player.head.position);
+    if (!under) this.sunShadow.update(this.player.head.position);
     this.post.render(this.renderer, this.scene, this.player.camera, this.elapsed);
     this.emitHud(currentTarget);
     this.emitMarks();
@@ -957,7 +972,7 @@ export class FlannanGameEngine implements Stage {
     const r = Math.hypot(l.x, l.z);
     let kind: 'stone' | 'wood' | 'gravel' = 'gravel';
     if (l.y > Lighthouse.TOP_Y - 0.6 || (r < Lighthouse.R_IN + 0.3 && l.y > -0.5)) kind = 'stone';
-    else if (this.indoors) kind = l.z < -2.6 && l.x < 1.5 && l.y > -0.5 ? 'wood' : l.y < -0.3 ? 'wood' : 'stone';
+    else if (this.indoors) kind = l.z < -2.6 && l.x < 1.5 && l.y > -0.5 ? 'wood' : l.y < -0.3 && storePlace(l.x, l.z) === 'front' ? 'wood' : 'stone';
     else if (this.island.onWalk(this.player.position)) kind = 'wood';
     const n = 1 + Math.floor(Math.random() * (kind === 'wood' ? 2 : 3));
     void AudioEngine.playAt(`step_${kind}${n}`, this.player.position, kind === 'stone' ? -13 : -11, 8);

@@ -1112,6 +1112,7 @@ export class Lighthouse extends RoomKit {
 
     // Bedstead frame, four corner bedposts, mattress & blanket
     this.solid(new THREE.Vector3(0.9, 0.42, 1.95), new THREE.Vector3(-0.83, 0.242, -5.0), this._darkWoodIn);
+    this.keepOff(-0.83, -5.0, 0.9, 1.95);
     for (const [bx, bz] of [[-1.25, -4.05], [-0.41, -4.05], [-1.25, -5.97], [-0.41, -5.97]]) {
       this.batchBox(new THREE.Vector3(0.075, 0.72, 0.075), new THREE.Vector3(bx, 0.39, bz), this._darkWoodIn, 2);
     }
@@ -1138,6 +1139,7 @@ export class Lighthouse extends RoomKit {
     // Braided wool rug & brass-strapped sea chest at foot of bunk
     this.batchBox(new THREE.Vector3(0.95, 0.014, 1.45), new THREE.Vector3(0.08, Lighthouse.FLOOR_Y + 0.008, -4.65), this._sackIn, 2);
     this.solid(new THREE.Vector3(0.76, 0.36, 0.42), new THREE.Vector3(-0.83, Lighthouse.FLOOR_Y + 0.182, -3.68), this._darkWoodIn);
+    this.keepOff(-0.83, -3.68, 0.76, 0.42);
     this.batchBox(new THREE.Vector3(0.78, 0.04, 0.44), new THREE.Vector3(-0.83, Lighthouse.FLOOR_Y + 0.35, -3.68), this._ironIn, 2);
 
     // Oak bedside washstand with ceramic bowl, water pitcher & candlestick
@@ -1155,6 +1157,7 @@ export class Lighthouse extends RoomKit {
       }
     }
     this.solid(new THREE.Vector3(0.4, 0.05, 0.4), new THREE.Vector3(0.6, 0.46, -4.75), this._darkWoodIn);
+    this.keepOff(0.6, -4.75, 0.4, 0.4);
     for (const dx of [-0.16, 0.16]) {
       for (const dz of [-0.16, 0.16]) {
         this.batchBox(new THREE.Vector3(0.045, 0.41, 0.045), new THREE.Vector3(0.6 + dx, 0.235, -4.75 + dz), this._darkWoodIn, 2);
@@ -1189,6 +1192,11 @@ export class Lighthouse extends RoomKit {
     winSpot.shadow.needsUpdate = true;
     this.group.add(winSpot);
     this.windowSpotLights.push({ light: winSpot, baseIntensity: 9.8 });
+  }
+
+  /** Furniture is walked round. Nothing is drawn for this, and nothing is hidden by it. */
+  private keepOff(x: number, z: number, w: number, d: number): void {
+    this.collision.addBox(new THREE.Vector3(w, 1.9, d), new THREE.Vector3(x, Lighthouse.FLOOR_Y + 0.95, z), this.group.matrixWorld, false);
   }
 
   private buildShed(): void {
@@ -1312,7 +1320,7 @@ export class Lighthouse extends RoomKit {
     );
     this.solid(new THREE.Vector3(Lighthouse.SHED_STAIR_W + 0.6, wallH, 0.3), new THREE.Vector3(Lighthouse.SHED_STAIR_X, wallY, wz1 + 0.15), this._stoneIn);
     this.solid(
-      new THREE.Vector3(Lighthouse.SHED_STAIR_W + 0.6, 0.3, wz1 - wz0 + 0.2),
+      new THREE.Vector3(Lighthouse.SHED_STAIR_W + 0.6, 0.3, wz1 - wz0 - 0.02),
       new THREE.Vector3(Lighthouse.SHED_STAIR_X, Lighthouse.STORE_FLOOR_Y - 0.152, (wz0 + wz1) / 2),
       this._flagsIn,
     );
@@ -1594,7 +1602,7 @@ export class Lighthouse extends RoomKit {
   /** Everything here that swings, turns or is dragged about. */
   public loose(): THREE.Object3D[] {
     const doors: Array<THREE.Object3D | undefined> = [this.entranceDoor, this.stairDoor, this.bedroomDoor, this.store.door].map((d) => d.group);
-    return [...doors, ...this.below.loose(), ...this.store.loose(), this.chair, this.optic, this.clockworkWheel, this.gateLanternGroup, this.barometerNeedle].filter((o): o is THREE.Object3D => !!o);
+    return [...doors, ...this.below.loose(), this.chair, this.optic, this.clockworkWheel, this.gateLanternGroup, this.barometerNeedle].filter((o): o is THREE.Object3D => !!o);
   }
 
   public turnLens(rad: number): void {
@@ -1924,13 +1932,8 @@ export class Lighthouse extends RoomKit {
   }
 
   private buildStore(): void {
-    const pos = new THREE.Vector3(
-      Lighthouse.SHED_STAIR_X - StoreRoom.DOOR_X,
-      Lighthouse.STORE_FLOOR_Y,
-      Lighthouse.STORE_FRONT_Z - StoreRoom.D / 2 - StoreRoom.WALL_T,
-    );
     this.group.updateMatrixWorld(true);
-    this.store = new StoreRoom(this.collision, pos, this.group, true);
+    this.store = new StoreRoom(this.collision, this.group);
     this.below = new Below(this.collision, this.group);
   }
 
@@ -2083,7 +2086,6 @@ export class Lighthouse extends RoomKit {
   }
 
   public applyShadows(level: number): void {
-    this.store?.applyShadows(level);
     for (const w of this.windowSpotLights) {
       w.light.castShadow = level >= 1;
       w.light.shadow.autoUpdate = false;
@@ -2093,19 +2095,33 @@ export class Lighthouse extends RoomKit {
   }
 
   private gustWait = 12;
+  private swinging = false;
+  private frame = 0;
+
+  /** While a leaf swings, only the window nearest to it is drawn again, every other frame; the rest when it is still. */
+  private shadowOf(door: DoorController): void {
+    if (this.frame % 2) return;
+    const at = door.group.position;
+    let near: THREE.SpotLight | null = null;
+    for (const { light } of this.windowSpotLights) if (!near || light.position.distanceTo(at) < near.position.distanceTo(at)) near = light;
+    if (near?.castShadow) near.shadow.needsUpdate = true;
+  }
+
 
   public update(delta: number, wind?: WindState): void {
     // Update every door before asking whether one moved: `||` would freeze all but the first.
-    const moved = [
-      this.entranceDoor.update(delta),
-      this.stairDoor.update(delta),
-      this.bedroomDoor.update(delta),
-      this.store.update(delta, this.buried),
-      this.below.update(delta),
-    ];
-    if (moved.includes(true)) {
-      this.markWindowShadowsDirty(2);
+    let swings = false;
+    for (const door of [this.entranceDoor, this.stairDoor, this.bedroomDoor]) {
+      if (!door.update(delta)) continue;
+      swings = true;
+      this.shadowOf(door);
     }
+    // What moves under the ground is in nobody's daylight
+    this.store.update(delta, this.buried);
+    this.below.update(delta);
+    if (this.swinging && !swings) this.markWindowShadowsDirty(1);
+    this.swinging = swings;
+    this.frame += 1;
     setDoorsOpen(
       this.entranceDoor.openness,
       this.bedroomDoor.openness,

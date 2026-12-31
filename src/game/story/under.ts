@@ -1,6 +1,8 @@
 import * as THREE from 'three';
 import { AudioEngine, type PlayingSound } from '../audio';
 import { ColdAir } from './coldAir';
+import { storeOpen } from '../storePlan';
+import type { CoatAt } from '../storeRoom';
 import { Below, ArchDoor } from '../tunnel';
 import { FIRST_TALK, NO_MORE, PASSED_BACK, PASSED_BY } from './belowScript';
 import { FLAME_DROP, StormLantern } from '../lantern';
@@ -34,6 +36,12 @@ export const NOTHING_YET: BelowProgress = { casks: 0, found: false, met: false, 
 
 /** The first morning the door is found standing open. */
 const FIRST_OPEN = 4;
+
+const COAT_SAID: Record<CoatAt, string> = {
+  peg: 'A coat. Only a coat.',
+  vault: 'That hung behind the door.',
+  gallery: 'It is wet through. It has not rained in here.',
+};
 
 /**
  * The door behind the casks and everything past it. The rules down here: nothing jumps, nothing is ever heard that
@@ -115,7 +123,7 @@ export class Under {
       k.casks = 3;
       k.found = true;
       k.met = true;
-    } else if (day < 3) this.known = { ...NOTHING_YET, said: [], seen: [] };
+    } else if (day < 3) this.known = { ...NOTHING_YET, said: [], seen: k.seen.filter((s) => s.startsWith('coat')) };
     else if (done.has('store')) k.casks = 3;
     if (day === 3) {
       k.met = done.has('below');
@@ -141,12 +149,32 @@ export class Under {
       } else b.door.set('open');
     }
     b.oneMore(day > 3);
+    this.st.lighthouse.store.hangCoat(this.coat());
     b.setWet(day === 3 && !done.has('below'));
     // On the night they met it is where it was; after that there is only the place
     if (day <= 3) this.sitter.place(Below.SEAT, -Math.PI / 2);
     else this.sitter.hide();
     if (day >= FIRST_OPEN && !this.d.night()) this.leavePrints(day);
     this.stations();
+  }
+
+  private coat(): CoatAt {
+    const day = this.d.day();
+    return day <= 3 ? 'peg' : day <= 5 ? 'vault' : 'gallery';
+  }
+
+  /** An oilskin on a peg behind the door. He sees it when he turns to go. It is not always on the peg. */
+  private seeTheCoat(p: THREE.Vector3): void {
+    if (p.y > -2.6 || this.busy || !this.st.player.lanternOn() || this.d.scenes.isRunning('coat')) return;
+    const where = this.coat();
+    if (this.known.seen.includes(`coat_${where}`)) return;
+    const at = this.st.lighthouse.store.coatAt();
+    const eye = this.st.lighthouse.group.worldToLocal(this.st.player.head.position.clone());
+    if (eye.distanceTo(at) > 4.6 || !storeOpen(eye, at)) return;
+    const to = this.W(at).sub(this.st.player.head.position).normalize();
+    if (to.dot(this.st.player.camera.getWorldDirection(V(0, 0, 0))) < 0.88) return;
+    this.note(`coat_${where}`);
+    this.d.scenes.run(this.later(1.1, () => this.d.think(COAT_SAID[where], 3.4)), 'coat');
   }
 
   /** The top one is lifted down first, then the two that stand on the floor. */
@@ -159,7 +187,7 @@ export class Under {
   /** Bare feet, wet, coming out of the door. Each morning they have come a little further. */
   private leavePrints(day: number): void {
     const y = -3.4;
-    const path = [V(-4.3, y, -7.85), V(-2.2, y, -7.95), V(0.2, y, -7.75), V(2.6, y, -6.6), V(4.2, y, -6.2), V(4.3, y, -4.9)];
+    const path = [V(-4.3, y, -7.85), V(-2.7, y, -8.5), V(-1.9, y, -9.6), V(0.4, y, -9.78), V(3.1, y, -9.75), V(3.42, y, -8.9), V(3.7, y, -7.6), V(4.3, y, -6.4), V(4.3, y, -4.9)];
     this.d.prints(path, 0.72);
     if (day > FIRST_OPEN) this.d.prints([V(3.9, 0, 0.1), V(2.3, 0, 0), V(0.4, 0, -0.5), V(0.1, 0, -2.35)], 0.72);
   }
@@ -339,6 +367,7 @@ export class Under {
     const lit = st.player.lanternOn() ? st.player.flame : 0;
     if (this.inside) this.sitter.update(dt, eye, lit);
     if (!this.inside) {
+      this.seeTheCoat(p);
       this.whenHeComesDown(p);
       return;
     }

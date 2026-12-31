@@ -473,7 +473,7 @@ export class StoryProps {
       return g;
     };
     page('rennie_1', V(-0.72, FLOOR + 0.376, -3.68), 0.4);
-    page('rennie_2', V(2.7 - 0.55, Lighthouse.STORE_FLOOR_Y + 0.922, -8 + 0.45), -0.3);
+    page('rennie_2', V(5.68, Lighthouse.STORE_FLOOR_Y + 0.886, -7.42), 1.35);
     const b = page('rennie_3', V(0, 0, 0), 0);
     b.position.copy(MeshBuilder.polar(136, Lighthouse.R_IN - 0.5, FLOOR + 1.27));
     b.rotation.set(Math.PI / 2 - 0.25, 0, 0);

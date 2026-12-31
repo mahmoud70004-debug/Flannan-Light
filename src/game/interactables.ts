@@ -10,6 +10,68 @@ export interface SubtitleCue {
   kind: 'voice' | 'thought' | 'sound';
 }
 
+const _p = new THREE.Vector3();
+const _d = new THREE.Vector3();
+const _m = new THREE.Matrix4();
+
+/**
+ * A leaf is as solid on the move as it is shut. It pushes him aside, and when he has nowhere to go it waits for him;
+ * if he will not have it, it goes by, so that nobody is ever shut in behind a door.
+ */
+export class LeafBody {
+  private pinned = 0;
+  private ghost = false;
+
+  constructor(
+    private readonly collision: CollisionWorld,
+    private readonly matrix: () => THREE.Matrix4,
+    private readonly half: THREE.Vector3,
+    /** Which way the leaf lies from its hinge, and which way it goes as its angle grows; both in its own space. */
+    private readonly along: 'x' | 'z',
+    private readonly toward: THREE.Vector3,
+  ) {}
+
+  /** Nobody stands still while a door comes at him: he steps back from the hinge, out of its reach. */
+  private stepBack(delta: number, left: number): void {
+    const man = this.collision.body;
+    if (!man) return;
+    const reach = this.half[this.along];
+    const m = this.matrix();
+    const p = _p.copy(man).applyMatrix4(_m.copy(m).invert());
+    if (Math.abs(man.y + 0.9 - m.elements[13]) > 1.4) return;
+    const out = p[this.along] + reach;
+    const side = (p.x * this.toward.x + p.z * this.toward.z) * Math.sign(left);
+    const far = Math.hypot(out, side);
+    const ahead = Math.atan2(side, out);
+    if (far > reach * 2 + 0.38 || far < 0.05 || ahead < 0 || ahead > Math.abs(left) + 0.35) return;
+    _d.set(0, 0, 0);
+    _d[this.along] = out / far;
+    _d.addScaledVector(this.toward, (side / far) * Math.sign(left));
+    man.addScaledVector(_d.transformDirection(m).setY(0), 1.7 * delta);
+  }
+
+  public solid(): boolean {
+    return !this.ghost;
+  }
+
+  /** How much of its pace the leaf may keep, 0..1. */
+  public pace(delta: number, moving: boolean, left = 0): number {
+    if (moving && left) this.stepBack(delta, left);
+    const deep = this.collision.inside(this.matrix(), this.half);
+    if (this.ghost) {
+      if (deep <= 0) this.ghost = false;
+      return 1;
+    }
+    if (!moving || deep < 0.05) {
+      this.pinned = 0;
+      return 1;
+    }
+    this.pinned += delta;
+    if (this.pinned > 1.6) this.ghost = true;
+    return deep > 0.1 ? 0 : 0.35;
+  }
+}
+
 export class DoorController {
   public group: THREE.Group;
   public isOpen = false;
@@ -22,6 +84,7 @@ export class DoorController {
   private animT = 1;
   private animDur = 0.85;
   private leafMeshGroup: THREE.Group;
+  private readonly body: LeafBody;
   private onToggleCaption?: (open: boolean) => void;
   private closeSoundPending = false;
   /** Set while a scene needs this door left alone. */
@@ -100,19 +163,17 @@ export class DoorController {
     addMerged(ironGeoms, ironMat);
 
     const leafOffsetMat = new THREE.Matrix4().makeTranslation(width * 0.5, 0, this.leafZ);
-    collision.addDynamicBox({
-      id: `${id}_leaf`,
-      halfExtents: new THREE.Vector3((width - 0.04) * 0.5, (height - 0.04) * 0.5, 0.06),
-      enabled: () => !this.isOpen && this.animT >= 1,
-      getMatrixWorld: () => {
-        if (this.colliderMatrixDirty) {
-          this.leafMeshGroup.updateMatrixWorld(true);
-          this.cachedColliderMatrix.copy(this.leafMeshGroup.matrixWorld).multiply(leafOffsetMat);
-          this.colliderMatrixDirty = false;
-        }
-        return this.cachedColliderMatrix;
-      },
-    });
+    const halfExtents = new THREE.Vector3((width - 0.04) * 0.5, (height - 0.04) * 0.5, 0.06);
+    const getMatrixWorld = () => {
+      if (this.colliderMatrixDirty) {
+        this.leafMeshGroup.updateWorldMatrix(true, false);
+        this.cachedColliderMatrix.copy(this.leafMeshGroup.matrixWorld).multiply(leafOffsetMat);
+        this.colliderMatrixDirty = false;
+      }
+      return this.cachedColliderMatrix;
+    };
+    this.body = new LeafBody(collision, getMatrixWorld, halfExtents, 'x', new THREE.Vector3(0, 0, -1));
+    collision.addDynamicBox({ id: `${id}_leaf`, halfExtents, enabled: () => this.body.solid(), getMatrixWorld });
 
     const leafAnchor = new THREE.Object3D();
     leafAnchor.position.set(width * 0.5, 0, this.leafZ);
@@ -154,6 +215,7 @@ export class DoorController {
       this.targetDeg = this.currentDeg;
       this.animT = 1;
       this.leafMeshGroup.rotation.y = (this.currentDeg * Math.PI) / 180;
+      this.colliderMatrixDirty = true;
     }
   }
 
@@ -171,6 +233,7 @@ export class DoorController {
   }
 
   public update(delta: number): boolean {
+    const pace = this.body.pace(delta, this.animT < 1, this.isOpen ? ((this.targetDeg - this.currentDeg) * Math.PI) / 180 : 0);
     if (this.animT >= 1) {
       if (this.pushed <= 0) return false;
       this.pushed = Math.max(0, this.pushed - delta / 3.4);
@@ -178,7 +241,7 @@ export class DoorController {
       this.leafMeshGroup.rotation.y = ((this.currentDeg - Math.sign(this.openAngleDeg) * 9 * Math.sin(u * Math.PI * 2.5) * (1 - u) ** 1.5) * Math.PI) / 180;
       return true;
     }
-    this.animT = Math.min(1, this.animT + delta / Math.max(this.animDur, 0.01));
+    this.animT = Math.min(1, this.animT + (delta * pace) / Math.max(this.animDur, 0.01));
     if (this.closeSoundPending && this.animT > 0.82) {
       this.closeSoundPending = false; // the latch lands with the leaf, not with the hand
       void AudioEngine.playAt('door_close', this.worldCentre(), -15, 12);
